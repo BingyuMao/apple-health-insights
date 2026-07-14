@@ -1,4 +1,4 @@
-# apple-health-skill
+# Apple Health data analysis
 
 Turn your iPhone Health app export into a **de-identified, interactive local
 dashboard** — and, optionally, **AI-generated suggestions** for sleeping
