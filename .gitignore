@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.pyc
+
+# Pipeline outputs (generated locally; never commit personal health data)
+health_output/
+out_*/
+
+# Local, org-specific test helper (loads OpenAI key from GCP Secret Manager).
+# Not part of the public skill — public users use OPENAI_API_KEY or --api-key.
+run_step3_openai.py

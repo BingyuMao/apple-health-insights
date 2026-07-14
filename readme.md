@@ -15,9 +15,6 @@ leaves your machine**. Step 3 sends only aggregated, de-identified statistics
 the LLM you choose, and only if you opt in. Choose the Ollama provider and
 even that stays on your laptop.
 
-Inspired by [krumjahn/applehealth](https://github.com/krumjahn/applehealth)
-and the [apple-health-analytics](https://github.com/topics/apple-health-analytics) ecosystem.
-
 ---
 
 ## 1. Setup
@@ -137,20 +134,23 @@ in shell history), or pass `--api-key`:
 ```bash
 export ANTHROPIC_API_KEY="sk-ant-..."   # provider: anthropic
 export OPENAI_API_KEY="sk-..."          # provider: openai
+export GEMINI_API_KEY="..."             # provider: gemini
 export LLM_API_KEY="..."                # provider: openai-compatible
 ```
 
 | provider | works with | key needed |
 |---|---|---|
-| `anthropic` | Claude models (default `claude-haiku-4-5`) | `ANTHROPIC_API_KEY` |
-| `openai` | GPT models (default `gpt-4.1-mini`) | `OPENAI_API_KEY` |
+| `anthropic` | Claude models (default `claude-sonnet-5`) | `ANTHROPIC_API_KEY` |
+| `openai` | GPT models (default `gpt-5.5`) | `OPENAI_API_KEY` |
+| `gemini` | Google Gemini models (default `gemini-3.5-flash`) | `GEMINI_API_KEY` |
 | `openai-compatible` | any `/v1/chat/completions` server: OpenRouter, Groq, Together, vLLM, LM Studio… (`--base-url` required) | `LLM_API_KEY` |
 | `ollama` | local open-source models (default `qwen3:8b`) | none — free & private |
 
 ```bash
 # examples
 python step3_suggest.py --input analysis/ --provider anthropic --model claude-sonnet-5
-python step3_suggest.py --input analysis/ --provider openai --model gpt-4.1-mini
+python step3_suggest.py --input analysis/ --provider openai --model gpt-5.5
+python step3_suggest.py --input analysis/ --provider gemini --model gemini-3.5-flash
 python step3_suggest.py --input analysis/ --provider openai-compatible \
     --base-url https://openrouter.ai/api/v1 --model meta-llama/llama-3.3-70b-instruct
 python step3_suggest.py --input analysis/ --provider ollama --model qwen3:8b
@@ -171,10 +171,11 @@ Approximate cost per full run at mid-2026 list prices
 
 | model | $/1M in / out | ≈ cost per run |
 |---|---|---|
-| Claude Haiku 4.5 | $1 / $5 | **~$0.04** |
 | Claude Sonnet 5 | $3 / $15 | ~$0.13 |
-| GPT-4.1 mini | $0.40 / $1.60 | ~$0.02 |
-| GPT-5.x mid tier | $2.50 / $15 | ~$0.12 |
+| Claude Haiku 4.5 | $1 / $5 | **~$0.04** |
+| GPT-5.5 | $5 / $30 | ~$0.15 |
+| GPT-4.1 mini | $0.40 / $1.60 | **~$0.02** |
+| Gemini 3.5 Flash | $1.50 / $9 | ~$0.05 |
 | Ollama (local) | – | **free** |
 
 #### No API key? Use a free local open-source model
@@ -244,8 +245,11 @@ the Health app. · `spans only N days` — you need ≥90 days of data (or pass
 `--min-days`). · Blank dashboard charts — you opened it without internet the
 first time; reconnect and reload (plotly.js comes from a CDN). · `could not
 reach the LLM API. Is Ollama running?` — start Ollama (`ollama serve`) and
-pull the model first. · Charts/report look wrong for your data? Check
-`deid_audit.json` and `analysis_summary.json` to see exactly what was parsed.
+pull the model first. · `LLM API returned 401: incorrect_hostname` — your
+OpenAI key is region-scoped; point it at the regional host, e.g.
+`--provider openai --base-url https://us.api.openai.com/v1`. · Charts/report
+look wrong for your data? Check `deid_audit.json` and `analysis_summary.json`
+to see exactly what was parsed.
 
 ---
 

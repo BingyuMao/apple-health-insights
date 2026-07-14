@@ -15,6 +15,7 @@ Outputs <output>/report.md and <output>/report.html.
 Providers (pick with --provider):
     anthropic          Claude models          (needs ANTHROPIC_API_KEY)
     openai             OpenAI models          (needs OPENAI_API_KEY)
+    gemini             Google Gemini models   (needs GEMINI_API_KEY)
     openai-compatible  any /v1/chat/completions server: OpenRouter, Groq,
                        Together, vLLM, LM Studio... (needs --base-url; key
                        via LLM_API_KEY or --api-key)
@@ -39,14 +40,16 @@ import sys
 import requests
 
 DEFAULT_MODELS = {
-    "anthropic": "claude-haiku-4-5",
-    "openai": "gpt-4.1-mini",
+    "anthropic": "claude-sonnet-5",
+    "openai": "gpt-5.5",
+    "gemini": "gemini-3.5-flash",
     "openai-compatible": None,   # must be supplied, depends on the server
     "ollama": "qwen3:8b",
 }
 KEY_ENV = {
     "anthropic": "ANTHROPIC_API_KEY",
     "openai": "OPENAI_API_KEY",
+    "gemini": "GEMINI_API_KEY",
     "openai-compatible": "LLM_API_KEY",
     "ollama": None,  # local — no key needed
 }
@@ -108,22 +111,53 @@ def _call_anthropic(model, system, user, key, base_url):
     return "".join(b.get("text", "") for b in r.json()["content"])
 
 
-def _call_openai_compat(model, system, user, key, base_url):
+def _call_openai_compat(model, system, user, key, base_url,
+                        token_param="max_tokens", max_out=None, extra=None):
+    body = {"model": model, token_param: max_out or MAX_OUT_TOKENS,
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": user}]}
+    if extra:
+        body.update(extra)
     r = requests.post(
         base_url.rstrip("/") + "/chat/completions",
         headers={"Authorization": f"Bearer {key or 'none'}",
                  "content-type": "application/json"},
-        json={"model": model, "max_tokens": MAX_OUT_TOKENS,
-              "messages": [{"role": "system", "content": system},
-                           {"role": "user", "content": user}]},
-        timeout=300)
+        json=body, timeout=300)
     r.raise_for_status()
     return r.json()["choices"][0]["message"]["content"]
 
 
 def _call_openai(model, system, user, key, base_url):
+    # GPT-5.x are reasoning models: they reject max_tokens (need
+    # max_completion_tokens) and that budget ALSO covers hidden reasoning
+    # tokens — so give generous headroom and keep reasoning light, or the
+    # visible answer gets starved to empty. Non-reasoning OpenAI models
+    # (e.g. gpt-4.1) accept both fields fine.
     return _call_openai_compat(model, system, user, key,
-                               base_url or "https://api.openai.com/v1")
+                               base_url or "https://api.openai.com/v1",
+                               token_param="max_completion_tokens",
+                               max_out=4 * MAX_OUT_TOKENS,
+                               extra={"reasoning_effort": "low"})
+
+
+def _call_gemini(model, system, user, key, base_url):
+    # Gemini's native generateContent API: system prompt goes in a separate
+    # system_instruction field, key is a header, output text is in candidates.
+    root = (base_url or "https://generativelanguage.googleapis.com").rstrip("/")
+    r = requests.post(
+        f"{root}/v1beta/models/{model}:generateContent",
+        headers={"x-goog-api-key": key, "content-type": "application/json"},
+        json={"system_instruction": {"parts": [{"text": system}]},
+              "contents": [{"role": "user", "parts": [{"text": user}]}],
+              "generationConfig": {"maxOutputTokens": MAX_OUT_TOKENS}},
+        timeout=180)
+    r.raise_for_status()
+    cands = r.json().get("candidates") or []
+    if not cands:
+        raise SystemExit("ERROR: Gemini returned no candidates "
+                         f"(response: {json.dumps(r.json())[:300]}).")
+    parts = cands[0].get("content", {}).get("parts", [])
+    return "".join(p.get("text", "") for p in parts)
 
 
 def _call_ollama(model, system, user, key, base_url):
@@ -140,7 +174,8 @@ def _call_ollama(model, system, user, key, base_url):
 
 
 PROVIDERS = {"anthropic": _call_anthropic, "openai": _call_openai,
-             "openai-compatible": _call_openai_compat, "ollama": _call_ollama}
+             "gemini": _call_gemini, "openai-compatible": _call_openai_compat,
+             "ollama": _call_ollama}
 
 
 def resolve_config(provider, model=None, api_key=None, base_url=None):
@@ -171,9 +206,9 @@ def estimate_cost(summary: dict) -> str:
     out_tokens = 3 * MAX_OUT_TOKENS
     lines = [f"Estimated usage: ~{in_tokens:,} input + ~{out_tokens:,} output tokens (3 calls)."]
     # $/1M tokens (input, output) — see readme for sources; update as prices change.
-    for name, (ci, co) in {"Claude Haiku 4.5": (1, 5), "Claude Sonnet 5": (3, 15),
-                           "GPT-4.1 mini": (0.4, 1.6), "GPT-5.x mid-tier": (2.5, 15),
-                           "Ollama (local)": (0, 0)}.items():
+    for name, (ci, co) in {"Claude Sonnet 5": (3, 15), "Claude Haiku 4.5": (1, 5),
+                           "GPT-5.5": (5, 30), "GPT-4.1 mini": (0.4, 1.6),
+                           "Gemini 3.5 Flash": (1.5, 9), "Ollama (local)": (0, 0)}.items():
         cost = in_tokens / 1e6 * ci + out_tokens / 1e6 * co
         lines.append(f"  {name:<18} ≈ ${cost:.3f}" if cost else f"  {name:<18} free")
     return "\n".join(lines)
