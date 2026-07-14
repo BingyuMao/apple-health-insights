@@ -1,0 +1,8 @@
+# Core dependencies (step 1 needs none of these; steps 2-3 need them)
+pandas>=1.5
+numpy>=1.23
+requests>=2.28
+
+# Optional but recommended: NLP-based PII scrubbing of free-text metadata
+# in step 1 (a regex fallback is built in if this is not installed)
+# scrubadub>=2.0
