@@ -63,7 +63,14 @@ SYSTEM_PROMPT = (
     "user's actual numbers when making a point. Use markdown with short "
     "sections and concrete targets. You are not a doctor: for anything that "
     "could indicate a medical issue, advise seeing a clinician rather than "
-    "diagnosing. Do not invent data that is not in the summary.")
+    "diagnosing. Do not invent data that is not in the summary.\n\n"
+    "TRACEABILITY (important): every suggestion MUST show which part of the "
+    "analysis it came from. End each suggestion with an italic line of the form "
+    "`_Based on: <section> → <metric> = <value>_`, naming the summary section "
+    "(e.g. sleep, activity, heart, body, cycle, interactions) and the specific "
+    "statistic(s) that justify it. If a suggestion rests on more than one "
+    "figure, cite each. If the supporting data is thin (small n, weak "
+    "correlation), say so in that line.")
 
 # (title, prompt builder) for the three focused calls.
 def _prompts(summary: dict):
@@ -77,21 +84,26 @@ def _prompts(summary: dict):
          "Focus on the sleep data (month-to-month trends, efficiency, bedtime "
          "consistency) and its interactions with exercise and other metrics. "
          "How can I sleep better? Give me 4-6 prioritized, specific "
-         f"suggestions with expected impact.{cycle_hint}"),
+         "suggestions with expected impact. End each suggestion with its "
+         "`_Based on: <section> → <metric> = <value>_` evidence line."
+         f"{cycle_hint}"),
         ("Exercise plan",
          f"Here is my de-identified health analysis summary:\n{blob}\n\n"
          "Focus on my activity and workout data (types, volumes, times of "
          "day, month-to-month trends). Design: (a) a concrete plan for NEXT "
          "WEEK (day-by-day), (b) goals for the NEXT MONTH, and (c) a "
-         f"realistic trajectory for the NEXT YEAR.{cycle_hint}"),
+         "realistic trajectory for the NEXT YEAR. For each goal or "
+         "recommendation, add its `_Based on: <section> → <metric> = <value>_` "
+         f"evidence line so I can see what in my data drives it.{cycle_hint}"),
         ("Integrated insights",
          f"Here is my de-identified health analysis summary:\n{blob}\n\n"
          "Look at the 'interactions' section: correlations between exercise, "
          "sleep, heart metrics, body metrics and (if present) menstrual "
          "cycle. What are the 3 highest-impact habit changes suggested by "
-         "how my metrics interact? Explain the evidence from my own data for "
-         "each, note where correlations are weak or n is small, and say what "
-         "to track next."),
+         "how my metrics interact? For each, end with an "
+         "`_Based on: interactions → <correlation/finding> (r=..., n=...)_` "
+         "line citing the exact statistic, and note explicitly where "
+         "correlations are weak or n is small. Then say what to track next."),
     ]
 
 

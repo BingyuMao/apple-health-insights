@@ -385,7 +385,7 @@ def trace(kind, x=None, y=None, name=None, color=None, **kw):
     return t
 
 
-def fig_html(traces_, title, height=420, **layout_kw):
+def fig_html(traces_, title, height=420, caption=None, **layout_kw):
     layout = {
         "title": {"text": title, "font": {"size": 16}},
         "template": None,
@@ -401,9 +401,37 @@ def fig_html(traces_, title, height=420, **layout_kw):
     div = f"fig-{uuid.uuid4().hex[:10]}"
     payload = json.dumps({"data": traces_, "layout": layout},
                          default=str, allow_nan=True)
+    cap = f"<p class='cap'>{caption}</p>" if caption else ""
     return (f'<div id="{div}" class="fig"></div>'
             f'<script>Plotly.newPlot("{div}", {payload}.data, {payload}.layout,'
-            '{displaylogo:false,responsive:true});</script>')
+            '{displaylogo:false,responsive:true});</script>' + cap)
+
+
+def norm_index(mt: pd.DataFrame) -> pd.DataFrame:
+    """Index each column to 100 at its first non-null value, so metrics on very
+    different scales (steps vs flights) can share one axis as relative change."""
+    out = mt.astype(float).copy()
+    for c in out.columns:
+        valid = out[c].dropna()
+        base = valid.iloc[0] if not valid.empty else np.nan
+        out[c] = out[c] / base * 100 if base else np.nan
+    return out
+
+
+def norm_trend_fig(mt: pd.DataFrame, title: str, caption: str) -> str:
+    """Normalized (indexed-to-100) multi-line monthly chart for panels whose
+    metrics have clashing scales (Activity, Heart, Body)."""
+    idx = norm_index(mt)
+    traces_ = [trace("scatter", idx.index, idx[c], c.replace("_", " "),
+                     PALETTE[i % 8], mode="lines+markers",
+                     line={"color": PALETTE[i % 8], "width": 2.5})
+               for i, c in enumerate(idx.columns)]
+    traces_.append({"type": "scatter", "x": _clean(list(idx.index)),
+                    "y": [100] * len(idx), "mode": "lines", "name": "start (100)",
+                    "line": {"color": "#b6c0cc", "dash": "dot", "width": 1},
+                    "hoverinfo": "skip", "showlegend": False})
+    return fig_html(traces_, title, height=360, caption=caption,
+                    yaxis={"title": {"text": "relative to first month (=100)"}})
 
 
 def rolling_line(series: pd.Series, name, color, window=7):
@@ -456,7 +484,13 @@ section { background:var(--card); border-radius:14px; padding:24px 28px;
 h2 { margin-top:0; font-size:20px; border-bottom:2px solid #eef1f6;
      padding-bottom:10px; }
 h3 { font-size:15px; color:var(--mut); margin:22px 0 8px; }
-.fig { margin:10px 0; }
+.fig { margin:10px 0 2px; }
+.cap { color:var(--mut); font-size:12.5px; line-height:1.5; margin:0 0 20px;
+       max-width:820px; }
+.grid2 { display:grid; gap:18px 22px;
+         grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); }
+.grid2 .fig { margin:4px 0 0; }
+.grid2 .cap { margin:0; }
 .kpis { display:flex; flex-wrap:wrap; gap:14px; }
 .kpi { background:#f2f6fb; border-radius:12px; padding:14px 20px; min-width:150px; }
 .kpi-v { font-size:24px; font-weight:700; color:var(--acc); }
@@ -496,12 +530,47 @@ def sec_overview(data, daily, sleep):
     if not sleep.empty:
         kpis.append(kpi("Avg sleep", f"{sleep['asleep_h'].mean():.1f} h",
                         f"{len(sleep)} nights tracked"))
-    counts = rec["type"].value_counts().rename("records").to_frame().head(20)
-    counts.index = counts.index.str.replace(
-        "HKQuantityTypeIdentifier|HKCategoryTypeIdentifier", "", regex=True)
+
+    # Highlight tables (replace the old record-count table with useful summaries).
+    highlights = []
+    wo = data["workouts"]
+    if not wo.empty:
+        top = (wo.groupby("activity")
+               .agg(sessions=("activity", "size"), total_min=("duration_min", "sum"))
+               .sort_values("total_min", ascending=False).head(5))
+        tw = pd.DataFrame({"hours": (top["total_min"] / 60).round(1),
+                           "sessions": top["sessions"].astype(int)})
+        highlights.append("<div><h3>Top workouts by time</h3>"
+                          + table_html(tw, "type") + "</div>")
+
+    weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    habits = []  # (label, value) rows, added only when data exists
+    if "steps" in daily.columns:
+        habits.append(("Avg steps / day", f"{daily['steps'].mean():,.0f}"))
+        wd = daily.groupby(daily.index.dayofweek)["steps"].mean()
+        habits.append(("Most active day", weekdays[int(wd.idxmax())]))
+    if "exercise_min" in daily.columns:
+        habits.append(("Avg exercise / day", f"{daily['exercise_min'].mean():.0f} min"))
+    if not sleep.empty:
+        habits.append(("Avg sleep / night", f"{sleep['asleep_h'].mean():.1f} h"))
+        bh = float(sleep["bed_hour"].mean()) % 24
+        habits.append(("Typical bedtime", f"{int(bh):02d}:{int(round((bh % 1) * 60)) % 60:02d}"))
+        if sleep["efficiency"].notna().any():
+            habits.append(("Sleep efficiency", f"{sleep['efficiency'].mean() * 100:.0f}%"))
+    if "resting_hr" in daily.columns and daily["resting_hr"].notna().any():
+        habits.append(("Resting heart rate", f"{daily['resting_hr'].mean():.0f} bpm"))
+    if "hrv" in daily.columns and daily["hrv"].notna().any():
+        habits.append(("Heart rate variability", f"{daily['hrv'].mean():.0f} ms"))
+    if habits:
+        ht = pd.DataFrame({"value": [v for _, v in habits]},
+                          index=[k for k, _ in habits])
+        highlights.append("<div><h3>Habits at a glance</h3>"
+                          + table_html(ht, "") + "</div>")
+
+    hl_html = f"<div class='grid2'>{''.join(highlights)}</div>" if highlights else ""
     html = (f"<section id='overview'><h2>Overview</h2>"
             f"<div class='kpis'>{''.join(kpis)}</div>"
-            f"<h3>Top data types</h3>{table_html(counts, 'type')}</section>")
+            f"{hl_html}</section>")
     summary = {"span_days": data["span_days"],
                "date_range": [str(d0.date()), str(d1.date())],
                "total_records": int(len(rec)), "profile": p}
@@ -516,14 +585,25 @@ def sec_activity(daily, workouts):
         trace("bar", daily.index, daily["steps"], "steps", PALETTE[0],
               opacity=0.45),
         rolling_line(daily["steps"], "7-day avg", PALETTE[3])],
-        "Daily steps"))
+        "Daily steps",
+        caption="Each bar is one day's step count; the line is the 7-day average, "
+                "which smooths out day-to-day swings so the underlying trend is easy "
+                "to see."))
     wd = daily.groupby(daily.index.dayofweek)["steps"].mean()
     wd.index = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][:len(wd)]
     parts.append(fig_html([trace("bar", wd.index, wd.values, "steps", PALETTE[0])],
-                          "Average steps by weekday", height=340))
+                          "Average steps by weekday", height=340,
+                          caption="Your average step count for each day of the week "
+                                  "over the whole period — taller bars are the days "
+                                  "you tend to move more."))
     mcols = ["steps", "distance_km", "active_energy", "exercise_min", "flights"]
     mt = monthly_table(daily, mcols)
-    parts.append("<h3>Monthly averages (per day)</h3>" + table_html(mt, "month"))
+    if not mt.empty:
+        parts.append(norm_trend_fig(
+            mt, "Monthly activity trend",
+            "These metrics use very different units, so each line is shown relative "
+            "to your first month (set to 100). A line at 120 means that metric is 20% "
+            "higher than when your data began; below 100 means lower."))
 
     wsum = {}
     if not workouts.empty:
@@ -534,13 +614,16 @@ def sec_activity(daily, workouts):
         parts.append(fig_html([
             trace("bar", agg.index, agg["total_min"], "total minutes",
                   marker={"color": PALETTE[:len(agg)] * 3})],
-            "Total workout minutes by type", height=360))
+            "Total workout minutes by type", height=360,
+            caption="Total minutes you've spent in each workout type. Longer bars are "
+                    "where most of your training time goes."))
         hours = workouts["start_hour"].value_counts().sort_index()
         parts.append(fig_html([
             trace("bar", hours.index, hours.values, "workouts", PALETTE[2])],
             "Workout start time (hour of day)", height=320,
-            xaxis={"dtick": 2, "title": {"text": "hour of day"}}))
-        parts.append("<h3>Workout summary</h3>" + table_html(agg, "type"))
+            xaxis={"dtick": 2, "title": {"text": "hour of day"}},
+            caption="When you start workouts, by hour of the day (0 = midnight, "
+                    "12 = noon). Tall bars show your habitual training times."))
         wsum = {k: v for k, v in agg.round(1).to_dict(orient="index").items()}
     parts.append("</section>")
     summary = {"monthly_daily_averages": _month_keys(mt) if not mt.empty else {},
@@ -556,10 +639,20 @@ def sec_heart(daily):
         return "", {}
     parts = ["<section id='heart'><h2>Heart &amp; Recovery</h2>"]
     parts.append(fig_html(
-        [rolling_line(daily[c], c, PALETTE[i % 8]) for i, c in enumerate(cols)],
-        "Heart metrics (7-day rolling average)"))
+        [rolling_line(daily[c], c.replace("_", " "), PALETTE[i % 8])
+         for i, c in enumerate(cols)],
+        "Heart metrics (7-day rolling average)",
+        caption="Smoothed 7-day averages of your heart metrics. Generally, a lower "
+                "resting heart rate and a higher HRV (heart-rate variability) point to "
+                "better recovery and cardiovascular fitness."))
     mt = monthly_table(daily, cols)
-    parts.append("<h3>Monthly averages</h3>" + table_html(mt, "month"))
+    if not mt.empty:
+        parts.append(norm_trend_fig(
+            mt, "Monthly heart trend",
+            "Each line is shown relative to your first month (=100) so metrics on "
+            "different scales are comparable. Remember the direction differs: for "
+            "resting heart rate lower is usually better, while for HRV and VO₂max "
+            "higher is usually better."))
     parts.append("</section>")
     return "".join(parts), {"monthly_heart": _month_keys(mt) if not mt.empty else {}}
 
@@ -572,7 +665,9 @@ def sec_sleep(sleep):
         trace("bar", sleep.index, sleep["asleep_h"], "asleep", PALETTE[4],
               opacity=0.5),
         rolling_line(sleep["asleep_h"], "7-night avg", PALETTE[3])],
-        "Nightly sleep duration (hours)"))
+        "Nightly sleep duration (hours)",
+        caption="Each bar is one night's time asleep; the line is the 7-night average, "
+                "showing your underlying sleep-duration trend without the nightly noise."))
     if sleep["stages_recorded"].any():
         stm = (sleep[sleep["stages_recorded"]][["deep_h", "rem_h"]]
                .resample("MS").mean().round(2))
@@ -580,14 +675,37 @@ def sec_sleep(sleep):
             trace("bar", stm.index, stm["deep_h"], "deep", PALETTE[5]),
             trace("bar", stm.index, stm["rem_h"], "REM", PALETTE[6])],
             "Average deep & REM sleep per night, by month", height=340,
-            barmode="group"))
+            barmode="group",
+            caption="Average hours of deep and REM sleep per night, month by month. "
+                    "Deep sleep aids physical recovery and REM supports memory and mood; "
+                    "both tend to rise with more total, higher-quality sleep."))
     parts.append(fig_html([
         trace("scatter", sleep.index, sleep["bed_hour"], "bedtime", PALETTE[6],
               mode="markers", marker={"size": 5, "color": PALETTE[6]})],
         "Bedtime (hours after midnight of that day — 23.5 = 23:30, 25 = 01:00)",
-        height=340))
+        height=340,
+        caption="Each dot is one night's bedtime, measured as hours after that day's "
+                "midnight (23.5 = 11:30pm, 25 = 1:00am the next morning). Dots clustered "
+                "in a narrow band mean a consistent schedule; a wide scatter means it varies."))
     mt = sleep[["asleep_h", "in_bed_h", "efficiency"]].resample("MS").mean().round(2)
-    parts.append("<h3>Month-to-month sleep</h3>" + table_html(mt, "month"))
+    if not mt.empty:
+        eff_pct = (mt["efficiency"] * 100).round(1)
+        parts.append(fig_html([
+            trace("bar", mt.index, mt["in_bed_h"], "in bed (h)", PALETTE[4],
+                  opacity=0.55),
+            trace("bar", mt.index, mt["asleep_h"], "asleep (h)", PALETTE[0],
+                  opacity=0.85),
+            {"type": "scatter", "x": _clean(list(mt.index)),
+             "y": _clean(eff_pct.values), "name": "efficiency (%)", "yaxis": "y2",
+             "mode": "lines+markers", "line": {"color": PALETTE[3], "width": 3}}],
+            "Month-to-month sleep", height=360, barmode="group",
+            yaxis={"title": {"text": "hours"}, "gridcolor": "#eef1f6"},
+            yaxis2={"title": {"text": "efficiency (%)"}, "overlaying": "y",
+                    "side": "right", "range": [0, 100], "showgrid": False},
+            caption="Bars compare average hours in bed vs actually asleep each month "
+                    "(left axis); the line is sleep efficiency = asleep ÷ in-bed (right "
+                    "axis). Higher efficiency means you spend less time awake in bed.")
+        )
     bed_sd = float(sleep["bed_hour"].std())
     parts.append(f"<div class='insight{' warn' if bed_sd > 1.5 else ''}'>"
                  f"Bedtime consistency: standard deviation of bedtime is "
@@ -614,12 +732,20 @@ def sec_body(daily):
     for c in cols:
         s = daily[c].dropna()
         parts.append(fig_html([
-            trace("scatter", s.index, s.values, c, PALETTE[1], mode="markers",
-                  marker={"size": 5, "color": PALETTE[1]}),
+            trace("scatter", s.index, s.values, c.replace("_", " "), PALETTE[1],
+                  mode="markers", marker={"size": 5, "color": PALETTE[1]}),
             rolling_line(s, "7-pt avg", PALETTE[0], window=7)],
-            c.replace("_", " "), height=330))
+            c.replace("_", " "), height=330,
+            caption=f"Each dot is a single {c.replace('_', ' ')} measurement; the line "
+                    "is a 7-point rolling average that highlights the overall direction "
+                    "rather than one-off readings."))
     mt = monthly_table(daily, cols).round(2)
-    parts.append("<h3>Monthly averages</h3>" + table_html(mt, "month"))
+    if not mt.empty:
+        parts.append(norm_trend_fig(
+            mt, "Monthly body & vitals trend",
+            "Body metrics use different units, so each line is shown relative to your "
+            "first month (=100). This makes it easy to compare which measurements are "
+            "drifting up or down over time, regardless of their scale."))
     parts.append("</section>")
     return "".join(parts), {"monthly_body": _month_keys(mt) if not mt.empty else {}}
 
@@ -642,7 +768,10 @@ def sec_cycle(daily, cycle_info):
             shapes=[{"type": "line", "xref": "paper", "x0": 0, "x1": 1,
                      "y0": cycle_info["median_cycle_len"],
                      "y1": cycle_info["median_cycle_len"],
-                     "line": {"dash": "dot", "color": "#555"}}]))
+                     "line": {"dash": "dot", "color": "#555"}}],
+            caption="Each bar is one completed cycle's length in days; the dotted line "
+                    "is your median. Bars of similar height mean regular cycles; large "
+                    "swings between them indicate irregularity."))
         lens = [c["cycle_len"] for c in comp]
         irregular = (max(lens) - min(lens)) > 9
         parts.append(f"<div class='insight{' warn' if irregular else ''}'>Cycle lengths "
@@ -658,10 +787,13 @@ def sec_cycle(daily, cycle_info):
         if not d.empty:
             bycd = d.groupby("cycle_day")[temp_col].mean()
             parts.append(fig_html([
-                trace("scatter", bycd.index, bycd.values, temp_col, PALETTE[3],
-                      mode="lines+markers")],
+                trace("scatter", bycd.index, bycd.values, temp_col.replace("_", " "),
+                      PALETTE[3], mode="lines+markers")],
                 f"{temp_col.replace('_', ' ')} by cycle day (all cycles averaged)",
-                height=340, xaxis={"title": {"text": "cycle day"}}))
+                height=340, xaxis={"title": {"text": "cycle day"}},
+                caption="Your average temperature on each day of the cycle, combining all "
+                        "cycles. A sustained rise in the second half is the normal "
+                        "post-ovulation (biphasic) pattern."))
     phase_summary = {}
     if "phase" in daily.columns:
         pcols = [c for c in ("asleep_h", "hrv", "resting_hr", "steps",
@@ -669,10 +801,32 @@ def sec_cycle(daily, cycle_info):
         if pcols:
             pt = daily.dropna(subset=["phase"]).groupby("phase")[pcols].mean().round(2)
             pt = pt.reindex(["menstrual", "follicular", "luteal"]).dropna(how="all")
-            parts.append("<h3>Averages by cycle phase</h3>" + table_html(pt, "phase"))
             phase_summary = {k: {c: (None if pd.isna(v) else float(v))
                                  for c, v in row.items()}
                              for k, row in pt.iterrows()}
+            # Small multiples: one mini bar chart per metric, bars = phases.
+            phase_order = [p for p in ("menstrual", "follicular", "luteal")
+                           if p in pt.index]
+            colors = {"menstrual": PALETTE[3], "follicular": PALETTE[2],
+                      "luteal": PALETTE[0]}
+            minis = []
+            for c in pcols:
+                vals = [pt.loc[p, c] if p in pt.index else None for p in phase_order]
+                if all(v is None or pd.isna(v) for v in vals):
+                    continue
+                minis.append(fig_html([
+                    trace("bar", phase_order, vals, c.replace("_", " "),
+                          marker={"color": [colors[p] for p in phase_order]})],
+                    c.replace("_", " "), height=260,
+                    margin={"l": 45, "r": 15, "t": 40, "b": 35},
+                    showlegend=False))
+            if minis:
+                parts.append("<h3>Averages by cycle phase</h3>"
+                             f"<div class='grid2'>{''.join(minis)}</div>"
+                             "<p class='cap'>Each mini-chart shows one metric averaged "
+                             "across the three cycle phases (menstrual, follicular, "
+                             "luteal), so you can see how sleep, HRV, activity and "
+                             "temperature shift through your cycle.</p>")
     parts.append("</section>")
     summary = {"cycles_detected": len(cycle_info["cycles"]),
                "median_cycle_len": cycle_info["median_cycle_len"],
@@ -713,7 +867,11 @@ def sec_interactions(daily, sleep, workouts, cycle_info):
             parts.append(fig_html(
                 tr, f"Exercise minutes vs same-night sleep (r={r[0]}, n={r[1]})",
                 xaxis={"title": {"text": "exercise minutes"}},
-                yaxis={"title": {"text": "hours asleep"}}))
+                yaxis={"title": {"text": "hours asleep"}},
+                caption="Each dot is one day: exercise that day (across) vs that night's "
+                        "sleep (up). The straight line is the best-fit trend — sloping up "
+                        "means more exercise tends to go with more sleep. r is the "
+                        "correlation strength (−1 to +1); values near 0 mean little link."))
             direction = ("more exercise tends to go with LONGER sleep" if r[0] > 0.15
                          else "more exercise tends to go with SHORTER sleep"
                          if r[0] < -0.15
@@ -752,7 +910,12 @@ def sec_interactions(daily, sleep, workouts, cycle_info):
                      for i, (t, g) in enumerate(tod.groupby("tod", observed=True))]
             parts.append(fig_html(boxes, "Sleep duration by workout time of day",
                                   height=380,
-                                  yaxis={"title": {"text": "hours asleep"}}))
+                                  yaxis={"title": {"text": "hours asleep"}},
+                                  caption="Each box summarises sleep on nights after "
+                                          "workouts done in that part of the day. The line "
+                                          "inside is the median; the box holds the middle "
+                                          "50% of nights, and the whiskers show the range. "
+                                          "Higher boxes = more sleep after that timing."))
             todm = tod.groupby("tod", observed=True)["asleep_h"].mean().round(2)
             correlations["sleep_by_workout_time_of_day"] = {
                 str(k): float(v) for k, v in todm.items()}
@@ -775,7 +938,10 @@ def sec_interactions(daily, sleep, workouts, cycle_info):
                 trace("bar", tym.index, tym.values, "hours",
                       marker={"color": PALETTE[:len(tym)] * 3})],
                 "Average sleep after each workout type (min 5 nights)",
-                height=340, yaxis={"title": {"text": "hours asleep"}}))
+                height=340, yaxis={"title": {"text": "hours asleep"}},
+                caption="Average hours slept on nights following each workout type "
+                        "(only types with at least 5 nights are shown). Compare the bars "
+                        "to see which activities line up with your best sleep."))
             correlations["sleep_by_workout_type"] = {
                 str(k): float(v) for k, v in tym.items()}
 
@@ -833,7 +999,11 @@ def sec_interactions(daily, sleep, workouts, cycle_info):
             "text": [[("" if v is None else f"{v:.2f}") for v in row] for row in z],
             "texttemplate": "%{text}"}],
             "Spearman correlation matrix (daily metrics)", height=560,
-            xaxis={"tickangle": -40}))
+            xaxis={"tickangle": -40},
+            caption="How every pair of metrics moves together. Blue cells mean the two "
+                    "rise together; red means one rises as the other falls; pale cells "
+                    "mean little relationship. Values run from −1 (opposite) through 0 "
+                    "(no link) to +1 (move in lockstep). Correlation is not causation."))
 
     if not findings:
         parts.append("<p class='muted'>Not enough overlapping data yet for "

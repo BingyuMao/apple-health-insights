@@ -2,7 +2,9 @@
 __pycache__/
 *.pyc
 
-# Pipeline outputs (generated locally; never commit personal health data)
+# Personal health data and pipeline outputs (never commit real health data)
+data/
+data_output/
 health_output/
 out_*/
 

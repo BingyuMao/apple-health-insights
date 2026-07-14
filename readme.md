@@ -115,6 +115,13 @@ iPhone + Watch records are interval-merged (no double counting), and nights
 are bucketed noon-to-noon so post-midnight bedtimes count toward the right
 night.
 
+Each chart carries a short plain-language caption explaining what it shows and
+how to read it. The Overview opens with at-a-glance highlights — your top
+workouts by time and a compact summary of sleep, activity, and heart habits.
+Month-by-month figures are drawn as charts (small multiples, normalized trend
+lines, or bars with a secondary axis) so they stay readable across long tracking
+periods.
+
 Charts use plotly.js loaded from its CDN, so the first view of
 `dashboard.html` needs an internet connection — your data itself stays inside
 the file.
@@ -124,7 +131,9 @@ the file.
 Makes **3 focused LLM calls** using only `analysis_summary.json`:
 sleep improvement, a week/month/year exercise plan, and integrated
 cross-metric insights. Output is a combined report (`report.md` /
-`report.html`) with a medical disclaimer.
+`report.html`) with a medical disclaimer. Every suggestion ends with a
+`Based on:` line naming the section and statistic it draws from, so each piece
+of advice traces back to the analysis it came from.
 
 #### Providing your API key
 
@@ -158,8 +167,9 @@ python step3_suggest.py --input analysis/ --provider ollama --model qwen3:8b
 
 #### Estimated calls & cost
 
-3 calls, roughly 15–25k input + ~4.5k output tokens total (your exact number
-is printed by `--estimate-only` before anything is sent):
+3 calls, roughly 15–40k input + ~4.5k output tokens total (larger for exports
+with many years of data; your exact number is printed by `--estimate-only`
+before anything is sent):
 
 ```bash
 python step3_suggest.py --input analysis/ --provider anthropic --estimate-only
@@ -224,8 +234,9 @@ python tests.py -v
 ## 7. Repository layout
 
 ```
-apple-health-skill/
+apple-health-insights/
 ├── readme.md                  ← you are here
+├── .gitignore
 ├── requirements.txt
 ├── run_skill.py               # one-command pipeline (steps 1→2→optional 3)
 ├── step1_deidentify.py        # step 1: extract + de-identify
