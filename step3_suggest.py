@@ -15,6 +15,7 @@ Outputs <output>/report.md and <output>/report.html.
 Providers (pick with --provider):
     anthropic          Claude models          (needs ANTHROPIC_API_KEY)
     openai             OpenAI models          (needs OPENAI_API_KEY)
+    gemini             Google Gemini models   (needs GEMINI_API_KEY)
     openai-compatible  any /v1/chat/completions server: OpenRouter, Groq,
                        Together, vLLM, LM Studio... (needs --base-url; key
                        via LLM_API_KEY or --api-key)
@@ -39,56 +40,166 @@ import sys
 import requests
 
 DEFAULT_MODELS = {
-    "anthropic": "claude-haiku-4-5",
-    "openai": "gpt-4.1-mini",
+    "anthropic": "claude-sonnet-5",
+    "openai": "gpt-5.5",
+    "gemini": "gemini-3.5-flash",
     "openai-compatible": None,   # must be supplied, depends on the server
     "ollama": "qwen3:8b",
 }
 KEY_ENV = {
     "anthropic": "ANTHROPIC_API_KEY",
     "openai": "OPENAI_API_KEY",
+    "gemini": "GEMINI_API_KEY",
     "openai-compatible": "LLM_API_KEY",
     "ollama": None,  # local — no key needed
 }
-MAX_OUT_TOKENS = 1500  # per call; 3 calls total (see estimate_cost)
+MAX_OUT_TOKENS = 2000  # per call; 3 calls total (see estimate_cost)
+
+# Clinical reference values embedded so the model anchors to guidelines rather
+# than its own memory. Sources: National Sleep Foundation & CDC (sleep);
+# WHO 2020 / US Physical Activity Guidelines 2nd ed. / AHA (activity);
+# AASM & recent sleep-medicine evidence (exercise timing).
+CLINICAL_GUIDELINES = (
+    "SLEEP — National Sleep Foundation (NSF) & CDC:\n"
+    "- Nightly duration by age: teens 13–17 y need 8–10 h; adults 18–64 y need "
+    "7–9 h; older adults 65+ y need 7–8 h. Ranges, not exact targets.\n"
+    "- Consistency is the #1 CDC tip: keep the SAME bedtime and wake time every "
+    "day, INCLUDING weekends. A large weekday↔weekend shift ('social jet lag') "
+    "signals not enough weekday sleep.\n"
+    "- Efficiency (time asleep ÷ time in bed) is ideally high; below ~85% suggests "
+    "trouble falling or staying asleep.\n"
+    "- Hygiene: no screens ~30 min before bed; no caffeine in the afternoon/"
+    "evening; avoid large meals and alcohol near bedtime; get morning daylight; "
+    "keep the bedroom cool, dark, and quiet.\n\n"
+    "PHYSICAL ACTIVITY — WHO 2020, US Physical Activity Guidelines (2nd ed.), AHA:\n"
+    "- Aerobic: 150–300 min/week of moderate-intensity, OR 75–150 min/week of "
+    "vigorous-intensity, OR an equivalent mix. More gives more benefit; ANY "
+    "activity beats none; reduce sedentary time.\n"
+    "- Strength: muscle-strengthening for all major muscle groups on 2+ days/week.\n"
+    "- Older adults 65+: ALSO do balance/functional training on 3+ days/week to "
+    "prevent falls.\n"
+    "- Timing (AASM & recent evidence): time of day is NOT part of the aerobic "
+    "target — accumulate the weekly minutes whenever it is sustainable. Moderate "
+    "exercise is fine for sleep if it ends ~90 min before bed; the main caveat is "
+    "VIGOROUS/strenuous sessions ending within ~1–4 h of bedtime, which can delay "
+    "sleep onset and lower overnight HRV."
+)
 
 SYSTEM_PROMPT = (
-    "You are a careful, evidence-informed health and fitness coach. You are "
-    "given aggregated, de-identified statistics from a user's Apple Health "
-    "export (no names or identifying data). Give specific, actionable, "
-    "realistic suggestions grounded ONLY in the numbers provided — quote the "
-    "user's actual numbers when making a point. Use markdown with short "
-    "sections and concrete targets. You are not a doctor: for anything that "
-    "could indicate a medical issue, advise seeing a clinician rather than "
-    "diagnosing. Do not invent data that is not in the summary.")
+    "You are a careful, evidence-informed health and fitness coach writing a "
+    "personalized report from a user's de-identified Apple Health data (no names "
+    "or identifying data). Two rules define your job:\n\n"
+    "1) GROUND EVERY RECOMMENDATION IN A CLINICAL GUIDELINE. Treat the reference "
+    "values below as the safe gold standard. For each recommendation: first state "
+    "the guideline target for someone of THIS user's age and sex and name the "
+    "guideline body (e.g. 'the National Sleep Foundation recommends 7–9 h for "
+    "adults 18–64'); then compare their actual measured numbers to it; then give a "
+    "specific, personalized action with a concrete target (an exact bedtime, "
+    "minutes/week, days/week). Never contradict the guidelines. If their data "
+    "falls outside guideline ranges or hints at a medical issue, tell them to see "
+    "a clinician.\n\n"
+    "2) USE THE DATA FULLY. Quote the user's actual numbers throughout and turn "
+    "them into informative, plain-language statements — do not leave relevant "
+    "statistics unused. Prefer concrete numbers over vague advice.\n\n"
+    "CLINICAL GUIDELINE REFERENCE (gold standard — cite these):\n"
+    + CLINICAL_GUIDELINES + "\n\n"
+    "Style: markdown, short sections, concrete numbers. You are not a doctor — for "
+    "anything that could indicate a medical problem, advise seeing a clinician "
+    "rather than diagnosing. Do not invent data that is not in the summary.\n\n"
+    "TRACEABILITY: end each suggestion with an italic line "
+    "`_Based on: <guideline> + <analysis section → metric = value>_` that names "
+    "BOTH the clinical guideline it follows AND the specific analysis statistic(s) "
+    "that justify it. If supporting data is thin (small n, weak correlation), say "
+    "so in that line.\n\n"
+    "Worked example of the tone: \"You're a 30-year-old male. The National Sleep "
+    "Foundation recommends 7–9 hours for adults 18–64. Your data shows a 7.0 h "
+    "average with bedtimes varying by 2.3 h — going to bed around 11:30 pm "
+    "consistently would keep you in range and cut that variability.\" "
+    "_Based on: NSF sleep guideline (7–9 h) + sleep → avg_sleep_h = 7.0, "
+    "bedtime_std_h = 2.3_")
 
-# (title, prompt builder) for the three focused calls.
+
+def _demographics(summary: dict):
+    """(sex, age, band) from the summary. Age is estimated from birth_year and
+    the export's last data date so no 'current date' is needed."""
+    prof = (summary.get("overview", {}) or {}).get("profile", {}) or {}
+    sex = (prof.get("biological_sex")
+           or summary.get("_meta", {}).get("biological_sex") or "unknown")
+    age = None
+    dr = (summary.get("overview", {}) or {}).get("date_range")
+    try:
+        age = int(dr[1][:4]) - int(prof["birth_year"])
+    except (KeyError, TypeError, ValueError, IndexError):
+        age = None
+    if age is None:
+        band = "adult"
+    elif age < 18:
+        band = "teen (13–17)"
+    elif age < 65:
+        band = "adult (18–64)"
+    else:
+        band = "older adult (65+)"
+    return sex, age, band
+
+
+def _sleep_target(age):
+    if age is None:
+        return "7–9 h (adults 18–64) or 7–8 h (65+)"
+    if age < 18:
+        return "8–10 h (teens)"
+    if age < 65:
+        return "7–9 h"
+    return "7–8 h"
+
+
 def _prompts(summary: dict):
-    sex = summary.get("_meta", {}).get("biological_sex", "")
-    cycle_hint = (" The user tracks menstrual cycles; account for cycle-phase "
-                  "effects where the data supports it." if summary.get("cycle") else "")
+    sex, age, band = _demographics(summary)
+    older = age is not None and age >= 65
+    demo = (f"MY PROFILE: {band}, biological sex {sex}"
+            + (f", about {age} years old" if age is not None else "")
+            + f".\nGuideline sleep target for me: {_sleep_target(age)} per night, "
+            "with a consistent bedtime/wake time.\n"
+            "Guideline activity target for me: 150–300 min/week moderate (or "
+            "75–150 vigorous) aerobic + muscle-strengthening 2+ days/week"
+            + (" + balance/functional training 3+ days/week" if older else "") + ".")
+    cycle_hint = (" I track menstrual cycles; account for cycle-phase effects "
+                  "where the data supports it." if summary.get("cycle") else "")
     blob = json.dumps(summary, indent=1, default=str)
     return [
         ("Sleep suggestions",
-         f"Here is my de-identified health analysis summary:\n{blob}\n\n"
-         "Focus on the sleep data (month-to-month trends, efficiency, bedtime "
-         "consistency) and its interactions with exercise and other metrics. "
-         "How can I sleep better? Give me 4-6 prioritized, specific "
-         f"suggestions with expected impact.{cycle_hint}"),
+         f"{demo}\n\nHere is my de-identified health analysis summary:\n{blob}\n\n"
+         "Focus on sleep. First compare my measured sleep (duration, efficiency, "
+         "bedtime consistency, weekday-vs-weekend gap) against the clinical sleep "
+         "guideline for my age, stating the guideline and the gap in plain numbers. "
+         "Then give 4-6 prioritized, specific suggestions — concrete bedtime and "
+         "wake-time targets, consistency, and relevant sleep-hygiene steps — each "
+         "grounded in the guideline AND my data, and each ending with its "
+         "`_Based on: <guideline> + <section → metric = value>_` line."
+         f"{cycle_hint}"),
         ("Exercise plan",
-         f"Here is my de-identified health analysis summary:\n{blob}\n\n"
-         "Focus on my activity and workout data (types, volumes, times of "
-         "day, month-to-month trends). Design: (a) a concrete plan for NEXT "
-         "WEEK (day-by-day), (b) goals for the NEXT MONTH, and (c) a "
-         f"realistic trajectory for the NEXT YEAR.{cycle_hint}"),
+         f"{demo}\n\nHere is my de-identified health analysis summary:\n{blob}\n\n"
+         "First estimate my current weekly aerobic minutes and strength days from "
+         "the data and compare them to the physical-activity guideline for my age "
+         "(weekly aerobic minutes + strength days"
+         + (" + balance days" if older else "") + "), stating where I fall short or "
+         "meet it. Then design: (a) a concrete plan for NEXT WEEK (day-by-day, with "
+         "workout types and timing that respect the exercise-timing caveat), (b) "
+         "goals for the NEXT MONTH, and (c) a realistic trajectory for the NEXT "
+         "YEAR — each tied to the guideline volume and my measured activity, and "
+         "each ending with its `_Based on: <guideline> + <section → metric = value>_` "
+         f"line.{cycle_hint}"),
         ("Integrated insights",
-         f"Here is my de-identified health analysis summary:\n{blob}\n\n"
-         "Look at the 'interactions' section: correlations between exercise, "
-         "sleep, heart metrics, body metrics and (if present) menstrual "
-         "cycle. What are the 3 highest-impact habit changes suggested by "
-         "how my metrics interact? Explain the evidence from my own data for "
-         "each, note where correlations are weak or n is small, and say what "
-         "to track next."),
+         f"{demo}\n\nHere is my de-identified health analysis summary:\n{blob}\n\n"
+         "Look at the 'interactions' section, which includes correlation "
+         "rankings (linked_to_sleep, linked_to_recovery) and dose-response "
+         "tables (sleep_by_exercise_bin, next_hrv_by_sleep_bin, "
+         "sleep_by_workout_time_of_day, sleep_by_workout_type) plus cycle-phase "
+         "effects. Lean on these concrete numbers. What are the 3 highest-impact "
+         "habit changes suggested by how my metrics interact, and how do they help "
+         "me meet the sleep and activity guidelines? For each, end with an "
+         "`_Based on: <guideline, if relevant> + interactions → <finding> (r=..., "
+         "n=...)_` line citing the exact statistic, and note explicitly where "
+         "correlations are weak or n is small. Then say what to track next."),
     ]
 
 
@@ -108,22 +219,53 @@ def _call_anthropic(model, system, user, key, base_url):
     return "".join(b.get("text", "") for b in r.json()["content"])
 
 
-def _call_openai_compat(model, system, user, key, base_url):
+def _call_openai_compat(model, system, user, key, base_url,
+                        token_param="max_tokens", max_out=None, extra=None):
+    body = {"model": model, token_param: max_out or MAX_OUT_TOKENS,
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": user}]}
+    if extra:
+        body.update(extra)
     r = requests.post(
         base_url.rstrip("/") + "/chat/completions",
         headers={"Authorization": f"Bearer {key or 'none'}",
                  "content-type": "application/json"},
-        json={"model": model, "max_tokens": MAX_OUT_TOKENS,
-              "messages": [{"role": "system", "content": system},
-                           {"role": "user", "content": user}]},
-        timeout=300)
+        json=body, timeout=300)
     r.raise_for_status()
     return r.json()["choices"][0]["message"]["content"]
 
 
 def _call_openai(model, system, user, key, base_url):
+    # GPT-5.x are reasoning models: they reject max_tokens (need
+    # max_completion_tokens) and that budget ALSO covers hidden reasoning
+    # tokens — so give generous headroom and keep reasoning light, or the
+    # visible answer gets starved to empty. Non-reasoning OpenAI models
+    # (e.g. gpt-4.1) accept both fields fine.
     return _call_openai_compat(model, system, user, key,
-                               base_url or "https://api.openai.com/v1")
+                               base_url or "https://api.openai.com/v1",
+                               token_param="max_completion_tokens",
+                               max_out=4 * MAX_OUT_TOKENS,
+                               extra={"reasoning_effort": "low"})
+
+
+def _call_gemini(model, system, user, key, base_url):
+    # Gemini's native generateContent API: system prompt goes in a separate
+    # system_instruction field, key is a header, output text is in candidates.
+    root = (base_url or "https://generativelanguage.googleapis.com").rstrip("/")
+    r = requests.post(
+        f"{root}/v1beta/models/{model}:generateContent",
+        headers={"x-goog-api-key": key, "content-type": "application/json"},
+        json={"system_instruction": {"parts": [{"text": system}]},
+              "contents": [{"role": "user", "parts": [{"text": user}]}],
+              "generationConfig": {"maxOutputTokens": MAX_OUT_TOKENS}},
+        timeout=180)
+    r.raise_for_status()
+    cands = r.json().get("candidates") or []
+    if not cands:
+        raise SystemExit("ERROR: Gemini returned no candidates "
+                         f"(response: {json.dumps(r.json())[:300]}).")
+    parts = cands[0].get("content", {}).get("parts", [])
+    return "".join(p.get("text", "") for p in parts)
 
 
 def _call_ollama(model, system, user, key, base_url):
@@ -140,7 +282,8 @@ def _call_ollama(model, system, user, key, base_url):
 
 
 PROVIDERS = {"anthropic": _call_anthropic, "openai": _call_openai,
-             "openai-compatible": _call_openai_compat, "ollama": _call_ollama}
+             "gemini": _call_gemini, "openai-compatible": _call_openai_compat,
+             "ollama": _call_ollama}
 
 
 def resolve_config(provider, model=None, api_key=None, base_url=None):
@@ -171,9 +314,9 @@ def estimate_cost(summary: dict) -> str:
     out_tokens = 3 * MAX_OUT_TOKENS
     lines = [f"Estimated usage: ~{in_tokens:,} input + ~{out_tokens:,} output tokens (3 calls)."]
     # $/1M tokens (input, output) — see readme for sources; update as prices change.
-    for name, (ci, co) in {"Claude Haiku 4.5": (1, 5), "Claude Sonnet 5": (3, 15),
-                           "GPT-4.1 mini": (0.4, 1.6), "GPT-5.x mid-tier": (2.5, 15),
-                           "Ollama (local)": (0, 0)}.items():
+    for name, (ci, co) in {"Claude Sonnet 5": (3, 15), "Claude Haiku 4.5": (1, 5),
+                           "GPT-5.5": (5, 30), "GPT-4.1 mini": (0.4, 1.6),
+                           "Gemini 3.5 Flash": (1.5, 9), "Ollama (local)": (0, 0)}.items():
         cost = in_tokens / 1e6 * ci + out_tokens / 1e6 * co
         lines.append(f"  {name:<18} ≈ ${cost:.3f}" if cost else f"  {name:<18} free")
     return "\n".join(lines)

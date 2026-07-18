@@ -15,9 +15,6 @@ leaves your machine**. Step 3 sends only aggregated, de-identified statistics
 the LLM you choose, and only if you opt in. Choose the Ollama provider and
 even that stays on your laptop.
 
-Inspired by [krumjahn/applehealth](https://github.com/krumjahn/applehealth)
-and the [apple-health-analytics](https://github.com/topics/apple-health-analytics) ecosystem.
-
 ---
 
 ## 1. Setup
@@ -98,25 +95,32 @@ Requires at least **90 days** of data span (about 3 months) so trends and
 correlations are meaningful; it exits with a clear message otherwise
 (`--min-days` overrides the threshold, e.g. for experimentation).
 
-The dashboard covers every metric found in your export — sections appear only
-when you have the data: **Activity** (steps, distance, energy, exercise
-minutes, weekday patterns, workout types and start times), **Heart**
-(resting HR, HRV, walking HR, VO2max), **Sleep** (nightly duration, deep/REM
-stages, efficiency, bedtime consistency, month-to-month trends), **Body &
-vitals** (weight, BMI, body fat, body/basal/wrist temperature, respiratory
+The dashboard deliberately skips the day-by-day step and calorie charts you
+already get in the Health app, and focuses on what it doesn't show: trends
+across metrics and how your behaviours interact. Sections appear only when you
+have the data: **Activity** (steps, distance, energy, exercise minutes, flights,
+shown as one over-time trend), **Heart** (resting HR, HRV, walking HR, VO2max),
+**Sleep** (efficiency, bedtime consistency, weekday vs weekend patterns), **Body
+& vitals** (weight, BMI, body fat, body/basal/wrist temperature, respiratory
 rate, blood oxygen), and — when cycle data exists — **Menstrual cycle**
 (cycle/period lengths, irregularity flags, basal temperature by cycle day,
 averages by phase).
 
-The **Interactions** section is the core: exercise volume vs same-night
-sleep, workout **time-of-day** (morning/afternoon/evening) vs sleep, workout
-**type** vs sleep, weekly steps vs resting HR, exercise vs HRV, sleep vs
-next-day HRV, cycle phase vs sleep/HRV/temperature/exercise, plus a full
-Spearman correlation matrix. Correlations are only reported with ≥ 10 paired
-days, and n is always shown. Sleep is handled carefully: overlapping
-iPhone + Watch records are interval-merged (no double counting), and nights
-are bucketed noon-to-noon so post-midnight bedtimes count toward the right
-night.
+The **How your metrics interact** section is the core — the part the Health app
+lacks. It ranks what's linked to your sleep and to next-day recovery
+(a bar per habit, longer = stronger, colour = helps or hurts), and shows
+dose-response bars such as sleep grouped by how much or when you exercised, and
+next-day HRV grouped by how long you slept. Everything is read by bar length in
+plain language; links are only reported with ≥ 10 paired days and n is always
+shown. Sleep is handled carefully: overlapping iPhone + Watch records are
+interval-merged (no double counting), and nights are bucketed noon-to-noon so
+post-midnight bedtimes count toward the right night.
+
+Each chart carries a short plain-language caption explaining what it shows and
+how to read it, and the Overview opens with at-a-glance highlights — your top
+workouts by time and a compact summary of sleep, activity, and heart habits.
+Metrics on different scales are shown indexed to a common baseline on one axis,
+so trends stay readable across long tracking periods.
 
 Charts use plotly.js loaded from its CDN, so the first view of
 `dashboard.html` needs an internet connection — your data itself stays inside
@@ -127,7 +131,9 @@ the file.
 Makes **3 focused LLM calls** using only `analysis_summary.json`:
 sleep improvement, a week/month/year exercise plan, and integrated
 cross-metric insights. Output is a combined report (`report.md` /
-`report.html`) with a medical disclaimer.
+`report.html`) with a medical disclaimer. Every suggestion ends with a
+`Based on:` line naming the section and statistic it draws from, so each piece
+of advice traces back to the analysis it came from.
 
 #### Providing your API key
 
@@ -137,20 +143,23 @@ in shell history), or pass `--api-key`:
 ```bash
 export ANTHROPIC_API_KEY="sk-ant-..."   # provider: anthropic
 export OPENAI_API_KEY="sk-..."          # provider: openai
+export GEMINI_API_KEY="..."             # provider: gemini
 export LLM_API_KEY="..."                # provider: openai-compatible
 ```
 
 | provider | works with | key needed |
 |---|---|---|
-| `anthropic` | Claude models (default `claude-haiku-4-5`) | `ANTHROPIC_API_KEY` |
-| `openai` | GPT models (default `gpt-4.1-mini`) | `OPENAI_API_KEY` |
+| `anthropic` | Claude models (default `claude-sonnet-5`) | `ANTHROPIC_API_KEY` |
+| `openai` | GPT models (default `gpt-5.5`) | `OPENAI_API_KEY` |
+| `gemini` | Google Gemini models (default `gemini-3.5-flash`) | `GEMINI_API_KEY` |
 | `openai-compatible` | any `/v1/chat/completions` server: OpenRouter, Groq, Together, vLLM, LM Studio… (`--base-url` required) | `LLM_API_KEY` |
 | `ollama` | local open-source models (default `qwen3:8b`) | none — free & private |
 
 ```bash
 # examples
 python step3_suggest.py --input analysis/ --provider anthropic --model claude-sonnet-5
-python step3_suggest.py --input analysis/ --provider openai --model gpt-4.1-mini
+python step3_suggest.py --input analysis/ --provider openai --model gpt-5.5
+python step3_suggest.py --input analysis/ --provider gemini --model gemini-3.5-flash
 python step3_suggest.py --input analysis/ --provider openai-compatible \
     --base-url https://openrouter.ai/api/v1 --model meta-llama/llama-3.3-70b-instruct
 python step3_suggest.py --input analysis/ --provider ollama --model qwen3:8b
@@ -158,8 +167,9 @@ python step3_suggest.py --input analysis/ --provider ollama --model qwen3:8b
 
 #### Estimated calls & cost
 
-3 calls, roughly 15–25k input + ~4.5k output tokens total (your exact number
-is printed by `--estimate-only` before anything is sent):
+3 calls, roughly 15–40k input + ~4.5k output tokens total (larger for exports
+with many years of data; your exact number is printed by `--estimate-only`
+before anything is sent):
 
 ```bash
 python step3_suggest.py --input analysis/ --provider anthropic --estimate-only
@@ -171,10 +181,11 @@ Approximate cost per full run at mid-2026 list prices
 
 | model | $/1M in / out | ≈ cost per run |
 |---|---|---|
-| Claude Haiku 4.5 | $1 / $5 | **~$0.04** |
 | Claude Sonnet 5 | $3 / $15 | ~$0.13 |
-| GPT-4.1 mini | $0.40 / $1.60 | ~$0.02 |
-| GPT-5.x mid tier | $2.50 / $15 | ~$0.12 |
+| Claude Haiku 4.5 | $1 / $5 | **~$0.04** |
+| GPT-5.5 | $5 / $30 | ~$0.15 |
+| GPT-4.1 mini | $0.40 / $1.60 | **~$0.02** |
+| Gemini 3.5 Flash | $1.50 / $9 | ~$0.05 |
 | Ollama (local) | – | **free** |
 
 #### No API key? Use a free local open-source model
@@ -223,8 +234,9 @@ python tests.py -v
 ## 7. Repository layout
 
 ```
-apple-health-skill/
+apple-health-insights/
 ├── readme.md                  ← you are here
+├── .gitignore
 ├── requirements.txt
 ├── run_skill.py               # one-command pipeline (steps 1→2→optional 3)
 ├── step1_deidentify.py        # step 1: extract + de-identify
@@ -244,8 +256,11 @@ the Health app. · `spans only N days` — you need ≥90 days of data (or pass
 `--min-days`). · Blank dashboard charts — you opened it without internet the
 first time; reconnect and reload (plotly.js comes from a CDN). · `could not
 reach the LLM API. Is Ollama running?` — start Ollama (`ollama serve`) and
-pull the model first. · Charts/report look wrong for your data? Check
-`deid_audit.json` and `analysis_summary.json` to see exactly what was parsed.
+pull the model first. · `LLM API returned 401: incorrect_hostname` — your
+OpenAI key is region-scoped; point it at the regional host, e.g.
+`--provider openai --base-url https://us.api.openai.com/v1`. · Charts/report
+look wrong for your data? Check `deid_audit.json` and `analysis_summary.json`
+to see exactly what was parsed.
 
 ---
 
