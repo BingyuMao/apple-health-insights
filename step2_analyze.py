@@ -434,6 +434,57 @@ def norm_trend_fig(mt: pd.DataFrame, title: str, caption: str) -> str:
                     yaxis={"title": {"text": "relative to first month (=100)"}})
 
 
+# Diverging poles for signed correlation bars (dataviz: warm/cool opposites).
+POS_COLOR = "#2a78d6"   # blue  — goes with more / better
+NEG_COLOR = "#e34948"   # red   — goes with less / worse
+
+
+def binned_means(xser, yser, edges, labels, min_n=5):
+    """Group y by binned x. Returns (labels, means, ns) for bins with >= min_n
+    observations — the basis of every dose-response bar."""
+    df = pd.concat([xser.rename("x"), yser.rename("y")], axis=1).dropna()
+    if df.empty:
+        return [], [], []
+    df["bin"] = pd.cut(df["x"], bins=edges, labels=labels, right=False)
+    g = df.groupby("bin", observed=True)["y"].agg(["mean", "count"])
+    g = g[g["count"] >= min_n]
+    keep = [l for l in labels if l in g.index]  # preserve edge order
+    return (keep,
+            [round(float(g.loc[l, "mean"]), 2) for l in keep],
+            [int(g.loc[l, "count"]) for l in keep])
+
+
+def dose_bars(labels, means, ns, title, caption, ytitle, height=330):
+    """Single-hue dose-response bar chart. n shown on each bar."""
+    return fig_html([
+        trace("bar", labels, means, ytitle, PALETTE[0],
+              text=[f"n={n}" for n in ns], textposition="outside",
+              cliponaxis=False)],
+        title, height=height, caption=caption,
+        yaxis={"title": {"text": ytitle}})
+
+
+def linked_bar(pairs, title, caption, height=None):
+    """Diverging horizontal bar of correlations. pairs = [(label, r, n), ...];
+    sorted by |r|, blue for positive, red for negative, r printed at the end.
+    Replaces the correlation heatmap with something read by length, not colour."""
+    pairs = sorted(pairs, key=lambda p: abs(p[1]))  # weakest first -> longest on top
+    labels = [f"{lbl}  (n={n})" for lbl, r, n in pairs]
+    rs = [r for _, r, _ in pairs]
+    colors = [POS_COLOR if r >= 0 else NEG_COLOR for r in rs]
+    txt = [f"{r:+.2f}" for r in rs]
+    tr = trace("bar", rs, labels, "correlation",
+               orientation="h", marker={"color": colors},
+               text=txt, textposition="outside", cliponaxis=False)
+    lim = max(0.35, min(1.0, max(abs(r) for r in rs) + 0.12))
+    return fig_html([tr], title, height=height or (120 + 34 * len(pairs)),
+                    caption=caption, margin={"l": 210, "r": 40, "t": 55, "b": 40},
+                    xaxis={"range": [-lim, lim], "zeroline": True,
+                           "zerolinecolor": "#c3c2b7",
+                           "title": {"text": "← weaker / stronger →"}},
+                    yaxis={"automargin": True})
+
+
 def rolling_line(series: pd.Series, name, color, window=7):
     r = series.rolling(window, min_periods=max(2, window // 2)).mean()
     return trace("scatter", r.index, r.values, name, color, mode="lines",
@@ -557,6 +608,12 @@ def sec_overview(data, daily, sleep):
         habits.append(("Typical bedtime", f"{int(bh):02d}:{int(round((bh % 1) * 60)) % 60:02d}"))
         if sleep["efficiency"].notna().any():
             habits.append(("Sleep efficiency", f"{sleep['efficiency'].mean() * 100:.0f}%"))
+        is_we = sleep.index.dayofweek >= 5
+        if is_we.sum() >= 5 and (~is_we).sum() >= 5:
+            gap = float(sleep[is_we]["asleep_h"].mean()
+                        - sleep[~is_we]["asleep_h"].mean()) * 60
+            habits.append(("Weekend vs weekday sleep",
+                           f"{'+' if gap >= 0 else '−'}{abs(gap):.0f} min"))
     if "resting_hr" in daily.columns and daily["resting_hr"].notna().any():
         habits.append(("Resting heart rate", f"{daily['resting_hr'].mean():.0f} bpm"))
     if "hrv" in daily.columns and daily["hrv"].notna().any():
@@ -580,30 +637,23 @@ def sec_overview(data, daily, sleep):
 def sec_activity(daily, workouts):
     if daily.empty or "steps" not in daily.columns:
         return "", {}
-    parts = ["<section id='activity'><h2>Activity &amp; Exercise</h2>"]
-    parts.append(fig_html([
-        trace("bar", daily.index, daily["steps"], "steps", PALETTE[0],
-              opacity=0.45),
-        rolling_line(daily["steps"], "7-day avg", PALETTE[3])],
-        "Daily steps",
-        caption="Each bar is one day's step count; the line is the 7-day average, "
-                "which smooths out day-to-day swings so the underlying trend is easy "
-                "to see."))
-    wd = daily.groupby(daily.index.dayofweek)["steps"].mean()
-    wd.index = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][:len(wd)]
-    parts.append(fig_html([trace("bar", wd.index, wd.values, "steps", PALETTE[0])],
-                          "Average steps by weekday", height=340,
-                          caption="Your average step count for each day of the week "
-                                  "over the whole period — taller bars are the days "
-                                  "you tend to move more."))
+    parts = ["<section id='activity'><h2>Activity &amp; Exercise</h2>",
+             "<p class='muted'>Day-by-day steps and calories already live in the "
+             "Health app. This view instead shows how your activity metrics move "
+             "<i>together</i> over time — the cross-metric picture Health doesn't give."
+             "</p>"]
     mcols = ["steps", "distance_km", "active_energy", "exercise_min", "flights"]
     mt = monthly_table(daily, mcols)
     if not mt.empty:
         parts.append(norm_trend_fig(
-            mt, "Monthly activity trend",
+            mt, "Activity over time (all metrics on one scale)",
             "These metrics use very different units, so each line is shown relative "
             "to your first month (set to 100). A line at 120 means that metric is 20% "
-            "higher than when your data began; below 100 means lower."))
+            "higher than when your data began; below 100 means lower. Lines rising "
+            "together mean your overall activity is trending up."))
+    # weekday_steps kept for the summary (step 3) but no longer charted here.
+    wd = daily.groupby(daily.index.dayofweek)["steps"].mean()
+    wd.index = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][:len(wd)]
 
     wsum = {}
     if not workouts.empty:
@@ -611,19 +661,6 @@ def sec_activity(daily, workouts):
             n=("activity", "size"), total_min=("duration_min", "sum"),
             avg_min=("duration_min", "mean"), kcal=("energy", "sum")).round(1)
         agg = agg.sort_values("total_min", ascending=False)
-        parts.append(fig_html([
-            trace("bar", agg.index, agg["total_min"], "total minutes",
-                  marker={"color": PALETTE[:len(agg)] * 3})],
-            "Total workout minutes by type", height=360,
-            caption="Total minutes you've spent in each workout type. Longer bars are "
-                    "where most of your training time goes."))
-        hours = workouts["start_hour"].value_counts().sort_index()
-        parts.append(fig_html([
-            trace("bar", hours.index, hours.values, "workouts", PALETTE[2])],
-            "Workout start time (hour of day)", height=320,
-            xaxis={"dtick": 2, "title": {"text": "hour of day"}},
-            caption="When you start workouts, by hour of the day (0 = midnight, "
-                    "12 = noon). Tall bars show your habitual training times."))
         wsum = {k: v for k, v in agg.round(1).to_dict(orient="index").items()}
     parts.append("</section>")
     summary = {"monthly_daily_averages": _month_keys(mt) if not mt.empty else {},
@@ -638,21 +675,16 @@ def sec_heart(daily):
     if not cols:
         return "", {}
     parts = ["<section id='heart'><h2>Heart &amp; Recovery</h2>"]
-    parts.append(fig_html(
-        [rolling_line(daily[c], c.replace("_", " "), PALETTE[i % 8])
-         for i, c in enumerate(cols)],
-        "Heart metrics (7-day rolling average)",
-        caption="Smoothed 7-day averages of your heart metrics. Generally, a lower "
-                "resting heart rate and a higher HRV (heart-rate variability) point to "
-                "better recovery and cardiovascular fitness."))
     mt = monthly_table(daily, cols)
     if not mt.empty:
         parts.append(norm_trend_fig(
-            mt, "Monthly heart trend",
+            mt, "Heart & recovery over time (all metrics on one scale)",
             "Each line is shown relative to your first month (=100) so metrics on "
-            "different scales are comparable. Remember the direction differs: for "
-            "resting heart rate lower is usually better, while for HRV and VO₂max "
-            "higher is usually better."))
+            "different scales sit together. Watch the direction: a falling resting "
+            "heart rate and a rising HRV or VO₂max both usually mean improving fitness "
+            "and recovery — the two moving that way together is the encouraging pattern."))
+    else:
+        parts.append("<p class='muted'>Not enough heart data yet for a trend.</p>")
     parts.append("</section>")
     return "".join(parts), {"monthly_heart": _month_keys(mt) if not mt.empty else {}}
 
@@ -660,64 +692,60 @@ def sec_heart(daily):
 def sec_sleep(sleep):
     if sleep.empty:
         return "", {}
-    parts = ["<section id='sleep'><h2>Sleep</h2>"]
-    parts.append(fig_html([
-        trace("bar", sleep.index, sleep["asleep_h"], "asleep", PALETTE[4],
-              opacity=0.5),
-        rolling_line(sleep["asleep_h"], "7-night avg", PALETTE[3])],
-        "Nightly sleep duration (hours)",
-        caption="Each bar is one night's time asleep; the line is the 7-night average, "
-                "showing your underlying sleep-duration trend without the nightly noise."))
-    if sleep["stages_recorded"].any():
-        stm = (sleep[sleep["stages_recorded"]][["deep_h", "rem_h"]]
-               .resample("MS").mean().round(2))
-        parts.append(fig_html([
-            trace("bar", stm.index, stm["deep_h"], "deep", PALETTE[5]),
-            trace("bar", stm.index, stm["rem_h"], "REM", PALETTE[6])],
-            "Average deep & REM sleep per night, by month", height=340,
-            barmode="group",
-            caption="Average hours of deep and REM sleep per night, month by month. "
-                    "Deep sleep aids physical recovery and REM supports memory and mood; "
-                    "both tend to rise with more total, higher-quality sleep."))
-    parts.append(fig_html([
-        trace("scatter", sleep.index, sleep["bed_hour"], "bedtime", PALETTE[6],
-              mode="markers", marker={"size": 5, "color": PALETTE[6]})],
-        "Bedtime (hours after midnight of that day — 23.5 = 23:30, 25 = 01:00)",
-        height=340,
-        caption="Each dot is one night's bedtime, measured as hours after that day's "
-                "midnight (23.5 = 11:30pm, 25 = 1:00am the next morning). Dots clustered "
-                "in a narrow band mean a consistent schedule; a wide scatter means it varies."))
+    parts = ["<section id='sleep'><h2>Sleep</h2>",
+             "<p class='muted'>The Health app already charts nightly hours and stages. "
+             "These views focus on things it doesn't surface: how <i>consistent</i> your "
+             "sleep is, weekday vs weekend patterns, and how efficient your nights are."
+             "</p>"]
     mt = sleep[["asleep_h", "in_bed_h", "efficiency"]].resample("MS").mean().round(2)
-    if not mt.empty:
+
+    # Weekday vs weekend duration + bedtime shift (social jetlag) — not in Health.
+    is_we = sleep.index.dayofweek >= 5
+    wke, wnd = sleep[~is_we], sleep[is_we]
+    weekend_gap = None
+    if len(wke) >= 5 and len(wnd) >= 5:
+        wk_h, we_h = float(wke["asleep_h"].mean()), float(wnd["asleep_h"].mean())
+        bed_shift = float(wnd["bed_hour"].mean() - wke["bed_hour"].mean())
+        weekend_gap = {"weekday_h": round(wk_h, 2), "weekend_h": round(we_h, 2),
+                       "weekend_bed_shift_h": round(bed_shift, 2)}
+        shift_txt = (f"On weekends you go to bed about {abs(bed_shift) * 60:.0f} min "
+                     + ("later" if bed_shift > 0 else "earlier")
+                     + f" and sleep {abs(we_h - wk_h) * 60:.0f} min "
+                     + ("more" if we_h >= wk_h else "less") + ".")
+        parts.append(fig_html([
+            trace("bar", ["Weekday", "Weekend"], [round(wk_h, 2), round(we_h, 2)],
+                  "hours asleep", PALETTE[0])],
+            "Sleep: weekday vs weekend", height=320,
+            yaxis={"title": {"text": "hours asleep"}},
+            caption="Average hours asleep on weeknights vs weekend nights. " + shift_txt
+                    + " A big weekend catch-up (“social jet lag”) usually points to "
+                    "not getting enough sleep during the week."))
+
+    # Sleep efficiency trend (quality) — Health de-emphasises this.
+    if not mt.empty and mt["efficiency"].notna().any():
         eff_pct = (mt["efficiency"] * 100).round(1)
         parts.append(fig_html([
-            trace("bar", mt.index, mt["in_bed_h"], "in bed (h)", PALETTE[4],
-                  opacity=0.55),
-            trace("bar", mt.index, mt["asleep_h"], "asleep (h)", PALETTE[0],
-                  opacity=0.85),
-            {"type": "scatter", "x": _clean(list(mt.index)),
-             "y": _clean(eff_pct.values), "name": "efficiency (%)", "yaxis": "y2",
-             "mode": "lines+markers", "line": {"color": PALETTE[3], "width": 3}}],
-            "Month-to-month sleep", height=360, barmode="group",
-            yaxis={"title": {"text": "hours"}, "gridcolor": "#eef1f6"},
-            yaxis2={"title": {"text": "efficiency (%)"}, "overlaying": "y",
-                    "side": "right", "range": [0, 100], "showgrid": False},
-            caption="Bars compare average hours in bed vs actually asleep each month "
-                    "(left axis); the line is sleep efficiency = asleep ÷ in-bed (right "
-                    "axis). Higher efficiency means you spend less time awake in bed.")
-        )
+            trace("scatter", mt.index, eff_pct.values, "efficiency (%)", PALETTE[2],
+                  mode="lines+markers", line={"color": PALETTE[2], "width": 3})],
+            "Sleep efficiency by month", height=320,
+            yaxis={"title": {"text": "efficiency (%)"}, "range": [60, 100]},
+            caption="Sleep efficiency = time asleep ÷ time in bed, averaged per month. "
+                    "Higher is better: it means less time lying awake. Below ~85% often "
+                    "means trouble falling or staying asleep."))
+
     bed_sd = float(sleep["bed_hour"].std())
     parts.append(f"<div class='insight{' warn' if bed_sd > 1.5 else ''}'>"
-                 f"Bedtime consistency: standard deviation of bedtime is "
-                 f"<b>{bed_sd:.1f} h</b> — "
+                 f"Bedtime consistency: your bedtime varies by about "
+                 f"<b>{bed_sd:.1f} h</b> night to night — "
                  + ("quite variable; a steadier schedule usually improves sleep quality."
-                    if bed_sd > 1.5 else "nicely consistent.")
+                    if bed_sd > 1.5 else "nicely consistent, which supports good sleep.")
                  + "</div></section>")
     summary = {"nights_tracked": int(len(sleep)),
                "avg_sleep_h": round(float(sleep["asleep_h"].mean()), 2),
                "avg_efficiency": (round(float(sleep["efficiency"].mean()), 3)
                                   if sleep["efficiency"].notna().any() else None),
                "bedtime_std_h": round(bed_sd, 2),
+               "weekday_vs_weekend": weekend_gap,
                "monthly_sleep": _month_keys(mt)}
     return "".join(parts), summary
 
@@ -729,23 +757,16 @@ def sec_body(daily):
     if not cols:
         return "", {}
     parts = ["<section id='body'><h2>Body &amp; Vitals</h2>"]
-    for c in cols:
-        s = daily[c].dropna()
-        parts.append(fig_html([
-            trace("scatter", s.index, s.values, c.replace("_", " "), PALETTE[1],
-                  mode="markers", marker={"size": 5, "color": PALETTE[1]}),
-            rolling_line(s, "7-pt avg", PALETTE[0], window=7)],
-            c.replace("_", " "), height=330,
-            caption=f"Each dot is a single {c.replace('_', ' ')} measurement; the line "
-                    "is a 7-point rolling average that highlights the overall direction "
-                    "rather than one-off readings."))
     mt = monthly_table(daily, cols).round(2)
     if not mt.empty:
         parts.append(norm_trend_fig(
-            mt, "Monthly body & vitals trend",
+            mt, "Body & vitals over time (all metrics on one scale)",
             "Body metrics use different units, so each line is shown relative to your "
-            "first month (=100). This makes it easy to compare which measurements are "
-            "drifting up or down over time, regardless of their scale."))
+            "first month (=100). This makes it easy to spot which measurements are "
+            "drifting up or down — and which move together — regardless of their scale. "
+            "A line that stays near 100 has barely changed."))
+    else:
+        parts.append("<p class='muted'>Not enough body/vitals data yet for a trend.</p>")
     parts.append("</section>")
     return "".join(parts), {"monthly_body": _month_keys(mt) if not mt.empty else {}}
 
@@ -836,10 +857,15 @@ def sec_cycle(daily, cycle_info):
 
 
 def sec_interactions(daily, sleep, workouts, cycle_info):
-    """Cross-metric analysis — how behaviours interact. The heart of step 2."""
-    parts = ["<section id='interactions'><h2>Interactions between metrics</h2>",
-             "<p class='muted'>Correlations are Spearman rank correlations; "
-             "correlation is not causation. n = number of paired days.</p>"]
+    """Cross-metric analysis — how behaviours interact. The heart of step 2 and
+    the part the Health app doesn't provide. Everything here is length/position
+    based (bars), in plain language, so no stats background is needed."""
+    parts = ["<section id='interactions'><h2>How your metrics interact</h2>",
+             "<p class='muted'>This is what the Health app can't tell you: how one "
+             "behaviour lines up with another — how exercise relates to your sleep, "
+             "and how your sleep relates to next-day recovery. These are patterns in "
+             "<i>your own</i> data; they show what tends to go together, not proof "
+             "that one causes the other.</p>"]
     findings, correlations = [], {}
 
     def note(text, warn=False):
@@ -850,54 +876,60 @@ def sec_interactions(daily, sleep, workouts, cycle_info):
     j = (daily.join(sleep[["asleep_h", "efficiency"]], how="inner")
          if not sleep.empty and not daily.empty else pd.DataFrame())
 
-    # 1) Exercise volume vs same-night sleep
-    if not j.empty and "exercise_min" in j.columns:
-        r = safe_corr(j["exercise_min"], j["asleep_h"])
-        if r:
-            correlations["exercise_min_vs_sleep_h"] = {"r": r[0], "n": r[1]}
-            sub = j[["exercise_min", "asleep_h"]].dropna()
-            tr = [trace("scatter", sub["exercise_min"], sub["asleep_h"], "days",
-                        PALETTE[0], mode="markers",
-                        marker={"size": 6, "opacity": 0.55, "color": PALETTE[0]})]
-            if len(sub) > 2:  # simple least-squares fit line with numpy
-                k, b = np.polyfit(sub["exercise_min"], sub["asleep_h"], 1)
-                xs = [float(sub["exercise_min"].min()), float(sub["exercise_min"].max())]
-                tr.append(trace("scatter", xs, [k * x + b for x in xs], "fit",
-                                PALETTE[3], mode="lines"))
-            parts.append(fig_html(
-                tr, f"Exercise minutes vs same-night sleep (r={r[0]}, n={r[1]})",
-                xaxis={"title": {"text": "exercise minutes"}},
-                yaxis={"title": {"text": "hours asleep"}},
-                caption="Each dot is one day: exercise that day (across) vs that night's "
-                        "sleep (up). The straight line is the best-fit trend — sloping up "
-                        "means more exercise tends to go with more sleep. r is the "
-                        "correlation strength (−1 to +1); values near 0 mean little link."))
-            direction = ("more exercise tends to go with LONGER sleep" if r[0] > 0.15
-                         else "more exercise tends to go with SHORTER sleep"
-                         if r[0] < -0.15
-                         else "no strong link between exercise volume and sleep length")
-            note(f"Exercise vs sleep duration: r = {r[0]} (n={r[1]}) — {direction}.")
-        r2 = safe_corr(j["exercise_min"], j["efficiency"])
-        if r2:
-            correlations["exercise_min_vs_sleep_efficiency"] = {"r": r2[0], "n": r2[1]}
+    # --- 1) What's linked to better SLEEP (diverging bar of correlations) ---
+    if not j.empty:
+        # bedtime lives on the sleep frame; add it to j for the same night
+        if "bed_hour" not in j.columns and not sleep.empty:
+            j = j.join(sleep[["bed_hour"]])
+        pairs = []
+        for label, col in [("More exercise", "exercise_min"), ("More steps", "steps"),
+                           ("More active energy", "active_energy"),
+                           ("Later bedtime", "bed_hour")]:
+            if col in j.columns:
+                r = safe_corr(j[col], j["asleep_h"])
+                if r:
+                    pairs.append((label, r[0], r[1]))
+                    correlations[f"sleep_vs_{col}"] = {"r": r[0], "n": r[1]}
+        if len(pairs) >= 2:
+            parts.append(linked_bar(
+                pairs, "What's linked to your sleep",
+                "Each bar is how strongly a daily habit tracks with that night's sleep. "
+                "Longer bar = stronger link. Blue points right = goes with MORE sleep; "
+                "red points left = goes with LESS. Associations from your own data, not "
+                "proof of cause."))
+            correlations["linked_to_sleep"] = {lbl: r for lbl, r, _ in pairs}
 
+    # --- 2) Dose-response: sleep by how much you exercised ---
+    if not j.empty and "exercise_min" in j.columns:
+        labels, means, ns = binned_means(
+            j["exercise_min"], j["asleep_h"],
+            edges=[0, 1, 20, 40, 60, np.inf],
+            labels=["0", "1–19", "20–39", "40–59", "60+"])
+        if len(labels) >= 2:
+            parts.append(dose_bars(
+                labels, means, ns, "Sleep by how much you exercised",
+                "Your average sleep grouped by that day's exercise minutes. If the bars "
+                "rise from left to right, more exercise tends to go with more sleep. "
+                "n = number of nights in each group.",
+                "hours asleep"))
+            correlations["sleep_by_exercise_bin"] = dict(zip(labels, means))
+
+    # --- Workout-based interactions (need workouts + sleep) ---
     if not sleep.empty and not workouts.empty:
         wo_days = set(workouts["date"])
         sl = sleep.copy()
         sl["workout_day"] = [d.date() in wo_days for d in sl.index]
-
-        # 2) Workout day vs rest day sleep
         grp = sl.groupby("workout_day")["asleep_h"].agg(["mean", "count"]).round(2)
         if set(grp.index) == {True, False} and grp["count"].min() >= 5:
             diff = grp.loc[True, "mean"] - grp.loc[False, "mean"]
-            note(f"Nights after workout days: {grp.loc[True, 'mean']:.2f} h sleep vs "
-                 f"{grp.loc[False, 'mean']:.2f} h on rest days "
+            note(f"Nights after workout days: <b>{grp.loc[True, 'mean']:.2f} h</b> sleep "
+                 f"vs <b>{grp.loc[False, 'mean']:.2f} h</b> on rest days "
                  f"({'+' if diff >= 0 else ''}{diff:.2f} h).")
             correlations["sleep_workout_vs_rest_day_h"] = {
                 "workout_day": float(grp.loc[True, "mean"]),
                 "rest_day": float(grp.loc[False, "mean"])}
 
-        # 3) Workout TIME OF DAY vs that night's sleep
+        # 3) Sleep by workout TIME OF DAY (bars, not a box plot)
         wd = workouts.copy()
         wd["tod"] = pd.cut(wd["start_hour"], [0, 12, 17, 24],
                            labels=["morning", "afternoon", "evening"], right=False)
@@ -905,110 +937,112 @@ def sec_interactions(daily, sleep, workouts, cycle_info):
         sl["tod"] = [last_wo.get(d.date()) for d in sl.index]
         tod = sl.dropna(subset=["tod"])
         if len(tod) >= 15:
-            boxes = [trace("box", None, g["asleep_h"], str(t), PALETTE[i],
-                           boxmean=True)
-                     for i, (t, g) in enumerate(tod.groupby("tod", observed=True))]
-            parts.append(fig_html(boxes, "Sleep duration by workout time of day",
-                                  height=380,
-                                  yaxis={"title": {"text": "hours asleep"}},
-                                  caption="Each box summarises sleep on nights after "
-                                          "workouts done in that part of the day. The line "
-                                          "inside is the median; the box holds the middle "
-                                          "50% of nights, and the whiskers show the range. "
-                                          "Higher boxes = more sleep after that timing."))
-            todm = tod.groupby("tod", observed=True)["asleep_h"].mean().round(2)
-            correlations["sleep_by_workout_time_of_day"] = {
-                str(k): float(v) for k, v in todm.items()}
-            if len(todm) > 1 and todm.max() - todm.min() >= 0.3:
-                note(f"You sleep longest after <b>{todm.idxmax()}</b> workouts "
-                     f"({todm.max():.2f} h) and shortest after <b>{todm.idxmin()}</b> "
-                     f"workouts ({todm.min():.2f} h).",
-                     warn=str(todm.idxmin()) == "evening")
+            g = tod.groupby("tod", observed=True)["asleep_h"].agg(["mean", "count"])
+            order = [t for t in ["morning", "afternoon", "evening"] if t in g.index
+                     and g.loc[t, "count"] >= 5]
+            if len(order) >= 2:
+                means = [round(float(g.loc[t, "mean"]), 2) for t in order]
+                ns = [int(g.loc[t, "count"]) for t in order]
+                parts.append(dose_bars(
+                    order, means, ns, "Sleep by when you worked out",
+                    "Average sleep on nights after a morning, afternoon, or evening "
+                    "workout. Taller bar = more sleep after workouts at that time. "
+                    "n = nights.", "hours asleep"))
+                correlations["sleep_by_workout_time_of_day"] = dict(zip(order, means))
+                todm = pd.Series(means, index=order)
+                if todm.max() - todm.min() >= 0.3:
+                    note(f"You sleep longest after <b>{todm.idxmax()}</b> workouts "
+                         f"({todm.max():.2f} h) and shortest after <b>{todm.idxmin()}</b> "
+                         f"({todm.min():.2f} h).",
+                         warn=str(todm.idxmin()) == "evening")
 
-        # 4) Workout TYPE vs that night's sleep
+        # 4) Sleep by workout TYPE (single-hue bars)
         last_type = wd.sort_values("start").groupby("date")["activity"].last()
         sl["wtype"] = [last_type.get(d.date()) for d in sl.index]
         ty = sl.dropna(subset=["wtype"])
         ty_counts = ty["wtype"].value_counts()
         ty = ty[ty["wtype"].isin(ty_counts[ty_counts >= 5].index)]
         if not ty.empty and ty["wtype"].nunique() > 1:
-            tym = (ty.groupby("wtype")["asleep_h"].mean().round(2)
-                   .sort_values(ascending=False))
-            parts.append(fig_html([
-                trace("bar", tym.index, tym.values, "hours",
-                      marker={"color": PALETTE[:len(tym)] * 3})],
-                "Average sleep after each workout type (min 5 nights)",
-                height=340, yaxis={"title": {"text": "hours asleep"}},
-                caption="Average hours slept on nights following each workout type "
-                        "(only types with at least 5 nights are shown). Compare the bars "
-                        "to see which activities line up with your best sleep."))
-            correlations["sleep_by_workout_type"] = {
-                str(k): float(v) for k, v in tym.items()}
+            g = ty.groupby("wtype")["asleep_h"].agg(["mean", "count"]).sort_values(
+                "mean", ascending=False)
+            means = [round(float(v), 2) for v in g["mean"]]
+            ns = [int(v) for v in g["count"]]
+            parts.append(dose_bars(
+                list(g.index), means, ns, "Sleep after each workout type",
+                "Average sleep on nights following each workout type (types with at "
+                "least 5 nights). Compare the bars to see which activities line up with "
+                "your best sleep. n = nights.", "hours asleep"))
+            correlations["sleep_by_workout_type"] = dict(zip(list(g.index), means))
 
-    # 5) Weekly activity vs heart recovery (slow-moving metrics)
-    for a, b, label in [("steps", "resting_hr", "steps_vs_resting_hr"),
-                        ("exercise_min", "hrv", "exercise_vs_hrv")]:
-        if a in daily.columns and b in daily.columns:
-            wk = daily[[a, b]].resample("W").mean()
-            r = safe_corr(wk[a], wk[b])
-            if r:
-                correlations[label + "_weekly"] = {"r": r[0], "n": r[1]}
-                note(f"Weekly {a.replace('_', ' ')} vs {b.replace('_', ' ')}: "
-                     f"r = {r[0]} (n={r[1]} weeks).")
-
-    # 6) Sleep vs next-day HRV (recovery)
+    # --- 5) Recovery: what's linked to next-day HRV, and sleep dose-response ---
     if not sleep.empty and "hrv" in daily.columns:
-        nxt = daily["hrv"].copy()
-        nxt.index = nxt.index - pd.Timedelta(days=1)  # align night -> next morning
-        r = safe_corr(sleep["asleep_h"], nxt)
-        if r:
-            correlations["sleep_vs_next_day_hrv"] = {"r": r[0], "n": r[1]}
-            note(f"Sleep duration vs next-day HRV: r = {r[0]} (n={r[1]}).")
+        hrv_next = daily["hrv"].copy()
+        hrv_next.index = hrv_next.index - pd.Timedelta(days=1)  # D+1 value -> row D
+        rec = pd.DataFrame({"asleep_h": sleep["asleep_h"]})
+        for c in ("exercise_min", "steps", "resting_hr"):
+            if c in daily.columns:
+                rec[c] = daily[c]
+        rec["hrv_next"] = hrv_next.reindex(rec.index)
+        rpairs = []
+        for label, col in [("More sleep", "asleep_h"), ("More exercise", "exercise_min"),
+                           ("More steps", "steps"), ("Higher resting HR", "resting_hr")]:
+            if col in rec.columns:
+                r = safe_corr(rec[col], rec["hrv_next"])
+                if r:
+                    rpairs.append((label, r[0], r[1]))
+                    correlations[f"next_hrv_vs_{col}"] = {"r": r[0], "n": r[1]}
+        if len(rpairs) >= 2:
+            parts.append(linked_bar(
+                rpairs, "What's linked to your next-day recovery (HRV)",
+                "HRV the next morning is a recovery signal — higher usually means better "
+                "recovered. Each bar shows how strongly a habit tracks with it. Blue "
+                "right = goes with better recovery; red left = worse. Association, not "
+                "cause."))
+            correlations["linked_to_recovery"] = {lbl: r for lbl, r, _ in rpairs}
+        labels, means, ns = binned_means(
+            rec["asleep_h"], rec["hrv_next"],
+            edges=[0, 6, 7, 8, np.inf], labels=["<6h", "6–7h", "7–8h", "8h+"])
+        if len(labels) >= 2:
+            parts.append(dose_bars(
+                labels, means, ns, "Next-day recovery by last night's sleep",
+                "Your average next-morning HRV grouped by how long you slept the night "
+                "before. Rising bars mean more sleep tends to go with better next-day "
+                "recovery. n = nights.", "next-day HRV (ms)"))
+            correlations["next_hrv_by_sleep_bin"] = dict(zip(labels, means))
 
-    # 7) Cycle phase interactions (female users)
+    # --- 6) Weekly activity vs resting HR (slow-moving; kept as a plain finding) ---
+    if "steps" in daily.columns and "resting_hr" in daily.columns:
+        wk = daily[["steps", "resting_hr"]].resample("W").mean()
+        r = safe_corr(wk["steps"], wk["resting_hr"])
+        if r:
+            correlations["steps_vs_resting_hr_weekly"] = {"r": r[0], "n": r[1]}
+            trend = ("more active weeks tend to have a LOWER resting heart rate"
+                     if r[0] < -0.15 else
+                     "more active weeks tend to have a HIGHER resting heart rate"
+                     if r[0] > 0.15 else "little week-to-week link")
+            note(f"Week-to-week, steps vs resting heart rate: {trend} "
+                 f"(r = {r[0]}, n = {r[1]} weeks).")
+
+    # --- 7) Cycle phase interactions (female users) ---
     if cycle_info and "phase" in daily.columns and not sleep.empty:
         sl_phase = daily[["phase"]].join(sleep["asleep_h"], how="inner").dropna()
         if len(sl_phase) >= 15 and sl_phase["phase"].nunique() > 1:
             pm = sl_phase.groupby("phase")["asleep_h"].mean().round(2)
             correlations["sleep_by_cycle_phase"] = {k: float(v) for k, v in pm.items()}
             note("Sleep by cycle phase: "
-                 + ", ".join(f"{k} {v:.2f} h" for k, v in pm.items()) + ".")
+                 + ", ".join(f"{k} {v:.2f} h" for k, v in pm.items())
+                 + " (see the Menstrual Cycle section for more).")
         if "exercise_min" in daily.columns:
             em = (daily.dropna(subset=["phase"])
                   .groupby("phase")["exercise_min"].mean().round(1))
             if len(em) > 1:
                 correlations["exercise_by_cycle_phase"] = {
                     k: float(v) for k, v in em.items()}
-                note("Exercise by cycle phase: "
-                     + ", ".join(f"{k} {v:.0f} min/day" for k, v in em.items()) + ".")
 
-    # 8) Correlation heatmap across all daily metrics (incl. that night's sleep)
-    num = daily.select_dtypes("number").drop(columns=["cycle_day"], errors="ignore")
-    if not sleep.empty:
-        num = num.join(sleep[["asleep_h", "efficiency"]], how="left")
-    num = num.loc[:, num.notna().sum() >= MIN_CORR_N]
-    if num.shape[1] >= 3:
-        # Spearman via ranks (no scipy needed)
-        corr = num.rank().corr(min_periods=MIN_CORR_N).round(2)
-        z = [[None if pd.isna(v) else float(v) for v in row]
-             for row in corr.values]
-        parts.append(fig_html([{
-            "type": "heatmap", "z": z, "x": list(corr.columns),
-            "y": list(corr.index), "zmin": -1, "zmax": 1,
-            "colorscale": "RdBu", "reversescale": True,
-            "text": [[("" if v is None else f"{v:.2f}") for v in row] for row in z],
-            "texttemplate": "%{text}"}],
-            "Spearman correlation matrix (daily metrics)", height=560,
-            xaxis={"tickangle": -40},
-            caption="How every pair of metrics moves together. Blue cells mean the two "
-                    "rise together; red means one rises as the other falls; pale cells "
-                    "mean little relationship. Values run from −1 (opposite) through 0 "
-                    "(no link) to +1 (move in lockstep). Correlation is not causation."))
-
-    if not findings:
+    if len(parts) <= 2 and not findings:
         parts.append("<p class='muted'>Not enough overlapping data yet for "
-                     "cross-metric findings — they will appear as more data "
-                     "accumulates.</p>")
+                     "cross-metric findings — they appear as more data accumulates "
+                     "(you need sleep plus activity/heart data on the same days).</p>")
     parts.append("</section>")
     return "".join(parts), {"correlations": correlations, "findings": findings}
 

@@ -53,56 +53,152 @@ KEY_ENV = {
     "openai-compatible": "LLM_API_KEY",
     "ollama": None,  # local — no key needed
 }
-MAX_OUT_TOKENS = 1500  # per call; 3 calls total (see estimate_cost)
+MAX_OUT_TOKENS = 2000  # per call; 3 calls total (see estimate_cost)
+
+# Clinical reference values embedded so the model anchors to guidelines rather
+# than its own memory. Sources: National Sleep Foundation & CDC (sleep);
+# WHO 2020 / US Physical Activity Guidelines 2nd ed. / AHA (activity);
+# AASM & recent sleep-medicine evidence (exercise timing).
+CLINICAL_GUIDELINES = (
+    "SLEEP — National Sleep Foundation (NSF) & CDC:\n"
+    "- Nightly duration by age: teens 13–17 y need 8–10 h; adults 18–64 y need "
+    "7–9 h; older adults 65+ y need 7–8 h. Ranges, not exact targets.\n"
+    "- Consistency is the #1 CDC tip: keep the SAME bedtime and wake time every "
+    "day, INCLUDING weekends. A large weekday↔weekend shift ('social jet lag') "
+    "signals not enough weekday sleep.\n"
+    "- Efficiency (time asleep ÷ time in bed) is ideally high; below ~85% suggests "
+    "trouble falling or staying asleep.\n"
+    "- Hygiene: no screens ~30 min before bed; no caffeine in the afternoon/"
+    "evening; avoid large meals and alcohol near bedtime; get morning daylight; "
+    "keep the bedroom cool, dark, and quiet.\n\n"
+    "PHYSICAL ACTIVITY — WHO 2020, US Physical Activity Guidelines (2nd ed.), AHA:\n"
+    "- Aerobic: 150–300 min/week of moderate-intensity, OR 75–150 min/week of "
+    "vigorous-intensity, OR an equivalent mix. More gives more benefit; ANY "
+    "activity beats none; reduce sedentary time.\n"
+    "- Strength: muscle-strengthening for all major muscle groups on 2+ days/week.\n"
+    "- Older adults 65+: ALSO do balance/functional training on 3+ days/week to "
+    "prevent falls.\n"
+    "- Timing (AASM & recent evidence): time of day is NOT part of the aerobic "
+    "target — accumulate the weekly minutes whenever it is sustainable. Moderate "
+    "exercise is fine for sleep if it ends ~90 min before bed; the main caveat is "
+    "VIGOROUS/strenuous sessions ending within ~1–4 h of bedtime, which can delay "
+    "sleep onset and lower overnight HRV."
+)
 
 SYSTEM_PROMPT = (
-    "You are a careful, evidence-informed health and fitness coach. You are "
-    "given aggregated, de-identified statistics from a user's Apple Health "
-    "export (no names or identifying data). Give specific, actionable, "
-    "realistic suggestions grounded ONLY in the numbers provided — quote the "
-    "user's actual numbers when making a point. Use markdown with short "
-    "sections and concrete targets. You are not a doctor: for anything that "
-    "could indicate a medical issue, advise seeing a clinician rather than "
-    "diagnosing. Do not invent data that is not in the summary.\n\n"
-    "TRACEABILITY (important): every suggestion MUST show which part of the "
-    "analysis it came from. End each suggestion with an italic line of the form "
-    "`_Based on: <section> → <metric> = <value>_`, naming the summary section "
-    "(e.g. sleep, activity, heart, body, cycle, interactions) and the specific "
-    "statistic(s) that justify it. If a suggestion rests on more than one "
-    "figure, cite each. If the supporting data is thin (small n, weak "
-    "correlation), say so in that line.")
+    "You are a careful, evidence-informed health and fitness coach writing a "
+    "personalized report from a user's de-identified Apple Health data (no names "
+    "or identifying data). Two rules define your job:\n\n"
+    "1) GROUND EVERY RECOMMENDATION IN A CLINICAL GUIDELINE. Treat the reference "
+    "values below as the safe gold standard. For each recommendation: first state "
+    "the guideline target for someone of THIS user's age and sex and name the "
+    "guideline body (e.g. 'the National Sleep Foundation recommends 7–9 h for "
+    "adults 18–64'); then compare their actual measured numbers to it; then give a "
+    "specific, personalized action with a concrete target (an exact bedtime, "
+    "minutes/week, days/week). Never contradict the guidelines. If their data "
+    "falls outside guideline ranges or hints at a medical issue, tell them to see "
+    "a clinician.\n\n"
+    "2) USE THE DATA FULLY. Quote the user's actual numbers throughout and turn "
+    "them into informative, plain-language statements — do not leave relevant "
+    "statistics unused. Prefer concrete numbers over vague advice.\n\n"
+    "CLINICAL GUIDELINE REFERENCE (gold standard — cite these):\n"
+    + CLINICAL_GUIDELINES + "\n\n"
+    "Style: markdown, short sections, concrete numbers. You are not a doctor — for "
+    "anything that could indicate a medical problem, advise seeing a clinician "
+    "rather than diagnosing. Do not invent data that is not in the summary.\n\n"
+    "TRACEABILITY: end each suggestion with an italic line "
+    "`_Based on: <guideline> + <analysis section → metric = value>_` that names "
+    "BOTH the clinical guideline it follows AND the specific analysis statistic(s) "
+    "that justify it. If supporting data is thin (small n, weak correlation), say "
+    "so in that line.\n\n"
+    "Worked example of the tone: \"You're a 30-year-old male. The National Sleep "
+    "Foundation recommends 7–9 hours for adults 18–64. Your data shows a 7.0 h "
+    "average with bedtimes varying by 2.3 h — going to bed around 11:30 pm "
+    "consistently would keep you in range and cut that variability.\" "
+    "_Based on: NSF sleep guideline (7–9 h) + sleep → avg_sleep_h = 7.0, "
+    "bedtime_std_h = 2.3_")
 
-# (title, prompt builder) for the three focused calls.
+
+def _demographics(summary: dict):
+    """(sex, age, band) from the summary. Age is estimated from birth_year and
+    the export's last data date so no 'current date' is needed."""
+    prof = (summary.get("overview", {}) or {}).get("profile", {}) or {}
+    sex = (prof.get("biological_sex")
+           or summary.get("_meta", {}).get("biological_sex") or "unknown")
+    age = None
+    dr = (summary.get("overview", {}) or {}).get("date_range")
+    try:
+        age = int(dr[1][:4]) - int(prof["birth_year"])
+    except (KeyError, TypeError, ValueError, IndexError):
+        age = None
+    if age is None:
+        band = "adult"
+    elif age < 18:
+        band = "teen (13–17)"
+    elif age < 65:
+        band = "adult (18–64)"
+    else:
+        band = "older adult (65+)"
+    return sex, age, band
+
+
+def _sleep_target(age):
+    if age is None:
+        return "7–9 h (adults 18–64) or 7–8 h (65+)"
+    if age < 18:
+        return "8–10 h (teens)"
+    if age < 65:
+        return "7–9 h"
+    return "7–8 h"
+
+
 def _prompts(summary: dict):
-    sex = summary.get("_meta", {}).get("biological_sex", "")
-    cycle_hint = (" The user tracks menstrual cycles; account for cycle-phase "
-                  "effects where the data supports it." if summary.get("cycle") else "")
+    sex, age, band = _demographics(summary)
+    older = age is not None and age >= 65
+    demo = (f"MY PROFILE: {band}, biological sex {sex}"
+            + (f", about {age} years old" if age is not None else "")
+            + f".\nGuideline sleep target for me: {_sleep_target(age)} per night, "
+            "with a consistent bedtime/wake time.\n"
+            "Guideline activity target for me: 150–300 min/week moderate (or "
+            "75–150 vigorous) aerobic + muscle-strengthening 2+ days/week"
+            + (" + balance/functional training 3+ days/week" if older else "") + ".")
+    cycle_hint = (" I track menstrual cycles; account for cycle-phase effects "
+                  "where the data supports it." if summary.get("cycle") else "")
     blob = json.dumps(summary, indent=1, default=str)
     return [
         ("Sleep suggestions",
-         f"Here is my de-identified health analysis summary:\n{blob}\n\n"
-         "Focus on the sleep data (month-to-month trends, efficiency, bedtime "
-         "consistency) and its interactions with exercise and other metrics. "
-         "How can I sleep better? Give me 4-6 prioritized, specific "
-         "suggestions with expected impact. End each suggestion with its "
-         "`_Based on: <section> → <metric> = <value>_` evidence line."
+         f"{demo}\n\nHere is my de-identified health analysis summary:\n{blob}\n\n"
+         "Focus on sleep. First compare my measured sleep (duration, efficiency, "
+         "bedtime consistency, weekday-vs-weekend gap) against the clinical sleep "
+         "guideline for my age, stating the guideline and the gap in plain numbers. "
+         "Then give 4-6 prioritized, specific suggestions — concrete bedtime and "
+         "wake-time targets, consistency, and relevant sleep-hygiene steps — each "
+         "grounded in the guideline AND my data, and each ending with its "
+         "`_Based on: <guideline> + <section → metric = value>_` line."
          f"{cycle_hint}"),
         ("Exercise plan",
-         f"Here is my de-identified health analysis summary:\n{blob}\n\n"
-         "Focus on my activity and workout data (types, volumes, times of "
-         "day, month-to-month trends). Design: (a) a concrete plan for NEXT "
-         "WEEK (day-by-day), (b) goals for the NEXT MONTH, and (c) a "
-         "realistic trajectory for the NEXT YEAR. For each goal or "
-         "recommendation, add its `_Based on: <section> → <metric> = <value>_` "
-         f"evidence line so I can see what in my data drives it.{cycle_hint}"),
+         f"{demo}\n\nHere is my de-identified health analysis summary:\n{blob}\n\n"
+         "First estimate my current weekly aerobic minutes and strength days from "
+         "the data and compare them to the physical-activity guideline for my age "
+         "(weekly aerobic minutes + strength days"
+         + (" + balance days" if older else "") + "), stating where I fall short or "
+         "meet it. Then design: (a) a concrete plan for NEXT WEEK (day-by-day, with "
+         "workout types and timing that respect the exercise-timing caveat), (b) "
+         "goals for the NEXT MONTH, and (c) a realistic trajectory for the NEXT "
+         "YEAR — each tied to the guideline volume and my measured activity, and "
+         "each ending with its `_Based on: <guideline> + <section → metric = value>_` "
+         f"line.{cycle_hint}"),
         ("Integrated insights",
-         f"Here is my de-identified health analysis summary:\n{blob}\n\n"
-         "Look at the 'interactions' section: correlations between exercise, "
-         "sleep, heart metrics, body metrics and (if present) menstrual "
-         "cycle. What are the 3 highest-impact habit changes suggested by "
-         "how my metrics interact? For each, end with an "
-         "`_Based on: interactions → <correlation/finding> (r=..., n=...)_` "
-         "line citing the exact statistic, and note explicitly where "
+         f"{demo}\n\nHere is my de-identified health analysis summary:\n{blob}\n\n"
+         "Look at the 'interactions' section, which includes correlation "
+         "rankings (linked_to_sleep, linked_to_recovery) and dose-response "
+         "tables (sleep_by_exercise_bin, next_hrv_by_sleep_bin, "
+         "sleep_by_workout_time_of_day, sleep_by_workout_type) plus cycle-phase "
+         "effects. Lean on these concrete numbers. What are the 3 highest-impact "
+         "habit changes suggested by how my metrics interact, and how do they help "
+         "me meet the sleep and activity guidelines? For each, end with an "
+         "`_Based on: <guideline, if relevant> + interactions → <finding> (r=..., "
+         "n=...)_` line citing the exact statistic, and note explicitly where "
          "correlations are weak or n is small. Then say what to track next."),
     ]
 

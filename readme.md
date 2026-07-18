@@ -95,32 +95,32 @@ Requires at least **90 days** of data span (about 3 months) so trends and
 correlations are meaningful; it exits with a clear message otherwise
 (`--min-days` overrides the threshold, e.g. for experimentation).
 
-The dashboard covers every metric found in your export — sections appear only
-when you have the data: **Activity** (steps, distance, energy, exercise
-minutes, weekday patterns, workout types and start times), **Heart**
-(resting HR, HRV, walking HR, VO2max), **Sleep** (nightly duration, deep/REM
-stages, efficiency, bedtime consistency, month-to-month trends), **Body &
-vitals** (weight, BMI, body fat, body/basal/wrist temperature, respiratory
+The dashboard deliberately skips the day-by-day step and calorie charts you
+already get in the Health app, and focuses on what it doesn't show: trends
+across metrics and how your behaviours interact. Sections appear only when you
+have the data: **Activity** (steps, distance, energy, exercise minutes, flights,
+shown as one over-time trend), **Heart** (resting HR, HRV, walking HR, VO2max),
+**Sleep** (efficiency, bedtime consistency, weekday vs weekend patterns), **Body
+& vitals** (weight, BMI, body fat, body/basal/wrist temperature, respiratory
 rate, blood oxygen), and — when cycle data exists — **Menstrual cycle**
 (cycle/period lengths, irregularity flags, basal temperature by cycle day,
 averages by phase).
 
-The **Interactions** section is the core: exercise volume vs same-night
-sleep, workout **time-of-day** (morning/afternoon/evening) vs sleep, workout
-**type** vs sleep, weekly steps vs resting HR, exercise vs HRV, sleep vs
-next-day HRV, cycle phase vs sleep/HRV/temperature/exercise, plus a full
-Spearman correlation matrix. Correlations are only reported with ≥ 10 paired
-days, and n is always shown. Sleep is handled carefully: overlapping
-iPhone + Watch records are interval-merged (no double counting), and nights
-are bucketed noon-to-noon so post-midnight bedtimes count toward the right
-night.
+The **How your metrics interact** section is the core — the part the Health app
+lacks. It ranks what's linked to your sleep and to next-day recovery
+(a bar per habit, longer = stronger, colour = helps or hurts), and shows
+dose-response bars such as sleep grouped by how much or when you exercised, and
+next-day HRV grouped by how long you slept. Everything is read by bar length in
+plain language; links are only reported with ≥ 10 paired days and n is always
+shown. Sleep is handled carefully: overlapping iPhone + Watch records are
+interval-merged (no double counting), and nights are bucketed noon-to-noon so
+post-midnight bedtimes count toward the right night.
 
 Each chart carries a short plain-language caption explaining what it shows and
-how to read it. The Overview opens with at-a-glance highlights — your top
+how to read it, and the Overview opens with at-a-glance highlights — your top
 workouts by time and a compact summary of sleep, activity, and heart habits.
-Month-by-month figures are drawn as charts (small multiples, normalized trend
-lines, or bars with a secondary axis) so they stay readable across long tracking
-periods.
+Metrics on different scales are shown indexed to a common baseline on one axis,
+so trends stay readable across long tracking periods.
 
 Charts use plotly.js loaded from its CDN, so the first view of
 `dashboard.html` needs an internet connection — your data itself stays inside
