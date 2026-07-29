@@ -95,10 +95,8 @@ Requires at least **90 days** of data span (about 3 months) so trends and
 correlations are meaningful; it exits with a clear message otherwise
 (`--min-days` overrides the threshold, e.g. for experimentation).
 
-The dashboard deliberately skips the day-by-day step and calorie charts you
-already get in the Health app, and focuses on what it doesn't show: trends
-across metrics and how your behaviours interact. Sections appear only when you
-have the data: **Activity** (steps, distance, energy, exercise minutes, flights,
+The dashboard focuses on trends across metrics and how your behaviours interact,
+rather than single-day counts. Sections appear only when you have the data: **Activity** (steps, distance, energy, exercise minutes, flights,
 shown as one over-time trend), **Heart** (resting HR, HRV, walking HR, VO2max),
 **Sleep** (efficiency, bedtime consistency, weekday vs weekend patterns), **Body
 & vitals** (weight, BMI, body fat, body/basal/wrist temperature, respiratory
@@ -106,8 +104,8 @@ rate, blood oxygen), and — when cycle data exists — **Menstrual cycle**
 (cycle/period lengths, irregularity flags, basal temperature by cycle day,
 averages by phase).
 
-The **How your metrics interact** section is the core — the part the Health app
-lacks. It ranks what's linked to your sleep and to next-day recovery
+The **How your metrics interact** section is the analytical core. It ranks
+what's linked to your sleep and to next-day recovery
 (a bar per habit, longer = stronger, colour = helps or hurts), and shows
 dose-response bars such as sleep grouped by how much or when you exercised, and
 next-day HRV grouped by how long you slept. Everything is read by bar length in
@@ -251,16 +249,18 @@ apple-health-insights/
 
 ## 8. Troubleshooting
 
-`ERROR: could not parse export XML` — the export is corrupted; re-export from
-the Health app. · `spans only N days` — you need ≥90 days of data (or pass
-`--min-days`). · Blank dashboard charts — you opened it without internet the
-first time; reconnect and reload (plotly.js comes from a CDN). · `could not
-reach the LLM API. Is Ollama running?` — start Ollama (`ollama serve`) and
-pull the model first. · `LLM API returned 401: incorrect_hostname` — your
-OpenAI key is region-scoped; point it at the regional host, e.g.
-`--provider openai --base-url https://us.api.openai.com/v1`. · Charts/report
-look wrong for your data? Check `deid_audit.json` and `analysis_summary.json`
-to see exactly what was parsed.
+- **`ERROR: could not parse export XML`** — the export is corrupted; re-export
+  from the Health app.
+- **`spans only N days`** — you need ≥90 days of data (or pass `--min-days`).
+- **Blank dashboard charts** — you opened it without internet the first time;
+  reconnect and reload (plotly.js comes from a CDN).
+- **`could not reach the LLM API. Is Ollama running?`** — start Ollama
+  (`ollama serve`) and pull the model first.
+- **`LLM API returned 401: incorrect_hostname`** — your OpenAI key is
+  region-scoped; point it at the regional host, e.g.
+  `--provider openai --base-url https://us.api.openai.com/v1`.
+- **Charts/report look wrong for your data?** — check `deid_audit.json` and
+  `analysis_summary.json` to see exactly what was parsed.
 
 ---
 

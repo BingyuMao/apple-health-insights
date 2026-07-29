@@ -434,9 +434,12 @@ def norm_trend_fig(mt: pd.DataFrame, title: str, caption: str) -> str:
                     yaxis={"title": {"text": "relative to first month (=100)"}})
 
 
-# Diverging poles for signed correlation bars (dataviz: warm/cool opposites).
-POS_COLOR = "#2a78d6"   # blue  — goes with more / better
-NEG_COLOR = "#e34948"   # red   — goes with less / worse
+# Soft, comfortable fills for bar charts (easier on the eye than the saturated
+# line palette). Diverging poles stay warm/cool so sign is still obvious.
+BAR_FILL = "#7ea6d4"    # soft blue — single-series bars
+POS_COLOR = "#5b8fc0"   # soft blue — positive / goes with more or better
+NEG_COLOR = "#dd9a97"   # soft clay — negative / goes with less or worse
+PHASE_FILL = {"menstrual": "#dd9a97", "follicular": "#88bf9c", "luteal": "#7ea6d4"}
 
 
 def binned_means(xser, yser, edges, labels, min_n=5):
@@ -454,35 +457,55 @@ def binned_means(xser, yser, edges, labels, min_n=5):
             [int(g.loc[l, "count"]) for l in keep])
 
 
-def dose_bars(labels, means, ns, title, caption, ytitle, height=330):
-    """Single-hue dose-response bar chart. n shown on each bar."""
-    return fig_html([
-        trace("bar", labels, means, ytitle, PALETTE[0],
-              text=[f"n={n}" for n in ns], textposition="outside",
-              cliponaxis=False)],
-        title, height=height, caption=caption,
-        yaxis={"title": {"text": ytitle}})
+def dose_bars(labels, means, ns, title, caption, ytitle, height=340):
+    """Single-hue dose-response bars: the value is labelled on each bar and the
+    night count is in the hover, so numbers are always readable. Thin bars sit
+    in a centred column so they never sprawl across the full width."""
+    ymax = max(means) if means else 1
+    tr = trace("bar", labels, means, ytitle, BAR_FILL,
+               text=[f"{m:g}" for m in means], textposition="outside",
+               textfont={"size": 12, "color": "#1c2733"}, cliponaxis=False,
+               customdata=ns,
+               hovertemplate="%{x}<br>" + ytitle + ": %{y}<br>nights: "
+                             "%{customdata}<extra></extra>")
+    fig = fig_html([tr], title, height=height, caption=caption, bargap=0.55,
+                   yaxis={"title": {"text": ytitle}, "range": [0, ymax * 1.18]})
+    return f"<div class='chart-col'>{fig}</div>"
 
 
-def linked_bar(pairs, title, caption, height=None):
+def _short(v):
+    """Compact numeric label so it never overflows a small bar (9665.4 -> '9.7k')."""
+    if v is None or pd.isna(v):
+        return ""
+    v = float(v)
+    if abs(v) >= 1000:
+        return f"{v / 1000:.1f}k"
+    if abs(v) >= 100:
+        return f"{v:.0f}"
+    return f"{v:g}"
+
+
+def linked_bar(pairs, title, caption):
     """Diverging horizontal bar of correlations. pairs = [(label, r, n), ...];
-    sorted by |r|, blue for positive, red for negative, r printed at the end.
-    Replaces the correlation heatmap with something read by length, not colour."""
+    sorted by |r|, soft blue for positive, soft clay for negative, r printed at
+    the end. Reads by length, not colour — the heatmap replacement."""
     pairs = sorted(pairs, key=lambda p: abs(p[1]))  # weakest first -> longest on top
     labels = [f"{lbl}  (n={n})" for lbl, r, n in pairs]
     rs = [r for _, r, _ in pairs]
     colors = [POS_COLOR if r >= 0 else NEG_COLOR for r in rs]
-    txt = [f"{r:+.2f}" for r in rs]
-    tr = trace("bar", rs, labels, "correlation",
-               orientation="h", marker={"color": colors},
-               text=txt, textposition="outside", cliponaxis=False)
-    lim = max(0.35, min(1.0, max(abs(r) for r in rs) + 0.12))
-    return fig_html([tr], title, height=height or (120 + 34 * len(pairs)),
-                    caption=caption, margin={"l": 210, "r": 40, "t": 55, "b": 40},
-                    xaxis={"range": [-lim, lim], "zeroline": True,
-                           "zerolinecolor": "#c3c2b7",
-                           "title": {"text": "← weaker / stronger →"}},
-                    yaxis={"automargin": True})
+    tr = trace("bar", rs, labels, "link", orientation="h",
+               marker={"color": colors},
+               text=[f"{r:+.2f}" for r in rs], textposition="outside",
+               textfont={"size": 12, "color": "#1c2733"}, cliponaxis=False,
+               hovertemplate="%{y}<br>correlation: %{x:+.2f}<extra></extra>")
+    lim = max(0.35, min(1.0, max(abs(r) for r in rs) + 0.15))
+    fig = fig_html([tr], title, height=130 + 46 * len(pairs), caption=caption,
+                   bargap=0.55, margin={"l": 200, "r": 52, "t": 55, "b": 42},
+                   xaxis={"range": [-lim, lim], "zeroline": True,
+                          "zerolinecolor": "#c3c2b7",
+                          "title": {"text": "← weaker link      stronger link →"}},
+                   yaxis={"automargin": True})
+    return f"<div class='chart-col-wide'>{fig}</div>"
 
 
 def rolling_line(series: pd.Series, name, color, window=7):
@@ -542,6 +565,8 @@ h3 { font-size:15px; color:var(--mut); margin:22px 0 8px; }
          grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); }
 .grid2 .fig { margin:4px 0 0; }
 .grid2 .cap { margin:0; }
+.chart-col { max-width:640px; }
+.chart-col-wide { max-width:780px; }
 .kpis { display:flex; flex-wrap:wrap; gap:14px; }
 .kpi { background:#f2f6fb; border-radius:12px; padding:14px 20px; min-width:150px; }
 .kpi-v { font-size:24px; font-weight:700; color:var(--acc); }
@@ -638,10 +663,9 @@ def sec_activity(daily, workouts):
     if daily.empty or "steps" not in daily.columns:
         return "", {}
     parts = ["<section id='activity'><h2>Activity &amp; Exercise</h2>",
-             "<p class='muted'>Day-by-day steps and calories already live in the "
-             "Health app. This view instead shows how your activity metrics move "
-             "<i>together</i> over time — the cross-metric picture Health doesn't give."
-             "</p>"]
+             "<p class='muted'>This view shows how your activity metrics move "
+             "<i>together</i> over time, so you can see whether your overall "
+             "activity is trending up or down.</p>"]
     mcols = ["steps", "distance_km", "active_energy", "exercise_min", "flights"]
     mt = monthly_table(daily, mcols)
     if not mt.empty:
@@ -693,10 +717,9 @@ def sec_sleep(sleep):
     if sleep.empty:
         return "", {}
     parts = ["<section id='sleep'><h2>Sleep</h2>",
-             "<p class='muted'>The Health app already charts nightly hours and stages. "
-             "These views focus on things it doesn't surface: how <i>consistent</i> your "
-             "sleep is, weekday vs weekend patterns, and how efficient your nights are."
-             "</p>"]
+             "<p class='muted'>These views focus on sleep quality and regularity: "
+             "how <i>consistent</i> your schedule is, how weekdays compare with "
+             "weekends, and how efficient your nights are.</p>"]
     mt = sleep[["asleep_h", "in_bed_h", "efficiency"]].resample("MS").mean().round(2)
 
     # Weekday vs weekend duration + bedtime shift (social jetlag) — not in Health.
@@ -712,16 +735,20 @@ def sec_sleep(sleep):
                      + ("later" if bed_shift > 0 else "earlier")
                      + f" and sleep {abs(we_h - wk_h) * 60:.0f} min "
                      + ("more" if we_h >= wk_h else "less") + ".")
-        parts.append(fig_html([
-            trace("bar", ["Weekday", "Weekend"], [round(wk_h, 2), round(we_h, 2)],
-                  "hours asleep", PALETTE[0])],
-            "Sleep: weekday vs weekend", height=320,
-            yaxis={"title": {"text": "hours asleep"}},
+        wke_vals = [round(wk_h, 2), round(we_h, 2)]
+        parts.append("<div class='chart-col'>" + fig_html([
+            trace("bar", ["Weekday", "Weekend"], wke_vals, "hours asleep", BAR_FILL,
+                  text=[f"{v:g}" for v in wke_vals], textposition="outside",
+                  textfont={"size": 12, "color": "#1c2733"}, cliponaxis=False,
+                  hovertemplate="%{x}<br>%{y} h asleep<extra></extra>")],
+            "Sleep: weekday vs weekend", height=320, bargap=0.55,
+            yaxis={"title": {"text": "hours asleep"},
+                   "range": [0, max(wke_vals) * 1.18]},
             caption="Average hours asleep on weeknights vs weekend nights. " + shift_txt
-                    + " A big weekend catch-up (“social jet lag”) usually points to "
-                    "not getting enough sleep during the week."))
+                    + " A large weekend catch-up (“social jet lag”) usually points to "
+                    "not getting enough sleep during the week.") + "</div>")
 
-    # Sleep efficiency trend (quality) — Health de-emphasises this.
+    # Sleep efficiency trend (a marker of sleep quality)
     if not mt.empty and mt["efficiency"].notna().any():
         eff_pct = (mt["efficiency"] * 100).round(1)
         parts.append(fig_html([
@@ -784,7 +811,7 @@ def sec_cycle(daily, cycle_info):
     if comp:
         parts.append(fig_html([
             trace("bar", [str(c["start"].date()) for c in comp],
-                  [c["cycle_len"] for c in comp], "cycle length", PALETTE[7])],
+                  [c["cycle_len"] for c in comp], "cycle length", BAR_FILL)],
             "Cycle length by cycle start date", height=340,
             shapes=[{"type": "line", "xref": "paper", "x0": 0, "x1": 1,
                      "y0": cycle_info["median_cycle_len"],
@@ -828,18 +855,21 @@ def sec_cycle(daily, cycle_info):
             # Small multiples: one mini bar chart per metric, bars = phases.
             phase_order = [p for p in ("menstrual", "follicular", "luteal")
                            if p in pt.index]
-            colors = {"menstrual": PALETTE[3], "follicular": PALETTE[2],
-                      "luteal": PALETTE[0]}
             minis = []
             for c in pcols:
                 vals = [pt.loc[p, c] if p in pt.index else None for p in phase_order]
-                if all(v is None or pd.isna(v) for v in vals):
+                nums = [v for v in vals if v is not None and not pd.isna(v)]
+                if not nums:
                     continue
                 minis.append(fig_html([
                     trace("bar", phase_order, vals, c.replace("_", " "),
-                          marker={"color": [colors[p] for p in phase_order]})],
-                    c.replace("_", " "), height=260,
-                    margin={"l": 45, "r": 15, "t": 40, "b": 35},
+                          marker={"color": [PHASE_FILL[p] for p in phase_order]},
+                          text=[_short(v) for v in vals], textposition="outside",
+                          textfont={"size": 11, "color": "#1c2733"},
+                          cliponaxis=False)],
+                    c.replace("_", " "), height=260, bargap=0.5,
+                    margin={"l": 48, "r": 30, "t": 44, "b": 35},
+                    yaxis={"range": [0, max(nums) * 1.22]},
                     showlegend=False))
             if minis:
                 parts.append("<h3>Averages by cycle phase</h3>"
@@ -857,15 +887,15 @@ def sec_cycle(daily, cycle_info):
 
 
 def sec_interactions(daily, sleep, workouts, cycle_info):
-    """Cross-metric analysis — how behaviours interact. The heart of step 2 and
-    the part the Health app doesn't provide. Everything here is length/position
-    based (bars), in plain language, so no stats background is needed."""
+    """Cross-metric analysis — how behaviours interact. The analytical heart of
+    the dashboard. Everything here is length/position based (bars), in plain
+    language, so no stats background is needed."""
     parts = ["<section id='interactions'><h2>How your metrics interact</h2>",
-             "<p class='muted'>This is what the Health app can't tell you: how one "
-             "behaviour lines up with another — how exercise relates to your sleep, "
-             "and how your sleep relates to next-day recovery. These are patterns in "
-             "<i>your own</i> data; they show what tends to go together, not proof "
-             "that one causes the other.</p>"]
+             "<p class='muted'>This section examines how your behaviours line up "
+             "with one another — how exercise relates to your sleep, and how your "
+             "sleep relates to next-day recovery. These are patterns in <i>your "
+             "own</i> data: they show what tends to occur together, not proof that "
+             "one causes the other.</p>"]
     findings, correlations = [], {}
 
     def note(text, warn=False):
