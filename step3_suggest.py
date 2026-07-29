@@ -56,11 +56,13 @@ KEY_ENV = {
 MAX_OUT_TOKENS = 2000  # per call; 3 calls total (see estimate_cost)
 
 # Clinical reference values embedded so the model anchors to guidelines rather
-# than its own memory. Sources: National Sleep Foundation & CDC (sleep);
-# WHO 2020 / US Physical Activity Guidelines 2nd ed. / AHA (activity);
-# AASM & recent sleep-medicine evidence (exercise timing).
+# than its own memory. These are the current editions as of 2026: NSF sleep
+# durations (2015, reaffirmed by a June 2026 ten-year review); CDC sleep hygiene;
+# WHO 2020 physical activity (still current) and US Physical Activity Guidelines
+# 2nd ed. (current; 3rd ed. expected ~2028); AASM & recent evidence on timing.
 CLINICAL_GUIDELINES = (
-    "SLEEP — National Sleep Foundation (NSF) & CDC:\n"
+    "SLEEP — National Sleep Foundation (NSF; 2015 durations reaffirmed by its "
+    "June 2026 ten-year evidence review) & CDC:\n"
     "- Nightly duration by age: teens 13–17 y need 8–10 h; adults 18–64 y need "
     "7–9 h; older adults 65+ y need 7–8 h. Ranges, not exact targets.\n"
     "- Consistency is the #1 CDC tip: keep the SAME bedtime and wake time every "
@@ -71,7 +73,8 @@ CLINICAL_GUIDELINES = (
     "- Hygiene: no screens ~30 min before bed; no caffeine in the afternoon/"
     "evening; avoid large meals and alcohol near bedtime; get morning daylight; "
     "keep the bedroom cool, dark, and quiet.\n\n"
-    "PHYSICAL ACTIVITY — WHO 2020, US Physical Activity Guidelines (2nd ed.), AHA:\n"
+    "PHYSICAL ACTIVITY — WHO 2020 (current), US Physical Activity Guidelines "
+    "(2nd ed., current), AHA:\n"
     "- Aerobic: 150–300 min/week of moderate-intensity, OR 75–150 min/week of "
     "vigorous-intensity, OR an equivalent mix. More gives more benefit; ANY "
     "activity beats none; reduce sedentary time.\n"
