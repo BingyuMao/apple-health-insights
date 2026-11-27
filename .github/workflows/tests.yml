@@ -9,7 +9,7 @@ on:
 jobs:
   tests:
     name: ${{ matrix.name }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04    # not ubuntu-latest: Python 3.9 has no build for newer Ubuntu images
     strategy:
       fail-fast: false
       matrix:
