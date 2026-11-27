@@ -1,5 +1,7 @@
 # Apple Health data analysis
 
+[![Tests](https://github.com/BingyuMao/apple-health-insights/actions/workflows/tests.yml/badge.svg)](https://github.com/BingyuMao/apple-health-insights/actions/workflows/tests.yml)
+
 Turn your iPhone Health app export into an **interactive local dashboard**
 (identifiers are removed first) — and, optionally, **AI-generated suggestions**
 for sleeping better, exercising smarter, and understanding how your metrics
@@ -428,3 +430,8 @@ apple-health-insights/
 *This tool provides informational analysis only and is not medical advice.
 Discuss significant changes or concerning patterns with a healthcare
 professional.*
+
+## License
+
+[MIT](LICENSE) © Bingyu Mao. The example exports and dashboards in `examples/` are
+synthetic: they contain no real health data.

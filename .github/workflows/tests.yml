@@ -1,0 +1,32 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  tests:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Python 3.9 with the oldest supported pandas (1.5)
+            python: "3.9"
+            deps: "pandas==1.5.3 numpy==1.23.5"
+          - name: Python 3.9 with pandas 2.2
+            python: "3.9"
+            deps: "pandas==2.2.3 numpy==1.26.4"
+          - name: Python 3.12 with the latest pandas
+            python: "3.12"
+            deps: "pandas numpy"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install ${{ matrix.deps }} requests
+      - run: python tests.py
