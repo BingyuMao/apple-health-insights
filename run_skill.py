@@ -2,7 +2,7 @@
 """
 Run the whole apple-health-skill pipeline with one command.
 
-    Step 1  de-identify the raw export        -> <workdir>/deidentified/
+    Step 1  remove identifiers from the export -> <workdir>/deidentified/
     Step 2  analyze + build local dashboard   -> <workdir>/analysis/dashboard.html
     Step 3  (optional) LLM suggestions        -> <workdir>/analysis/report.html
 
@@ -30,7 +30,7 @@ import step3_suggest
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="Apple Health analysis pipeline (de-identify -> dashboard -> suggestions)")
+        description="Apple Health analysis pipeline (remove identifiers -> clean + dashboard -> suggestions)")
     ap.add_argument("--input", required=True,
                     help="export.zip / export.xml / unzipped export folder from the Health app")
     ap.add_argument("--workdir", default="health_output",
@@ -42,6 +42,12 @@ def main(argv=None):
     ap.add_argument("--model", help="LLM model name (step 3)")
     ap.add_argument("--api-key", help="LLM API key (step 3; prefer env vars)")
     ap.add_argument("--base-url", help="LLM API base URL (step 3, openai-compatible)")
+    ap.add_argument("--date-shift", action="store_true",
+                    help="step 1: move every date back by a secret whole number of "
+                         "weeks (weekday/time of day kept) - for files you will share")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="step 3: write llm_request_preview.md with exactly what would "
+                         "be sent, and send nothing (no provider or key needed)")
     ap.add_argument("--no-browser", action="store_true",
                     help="do not auto-open the dashboard in a browser")
     args = ap.parse_args(argv)
@@ -52,12 +58,12 @@ def main(argv=None):
     # Validate step-3 config BEFORE doing any work, so a typo'd provider or a
     # missing key fails fast instead of after minutes of parsing.
     cfg = None
-    if args.provider:
+    if args.provider and not args.dry_run:        # a dry run sends nothing, so needs no key
         cfg = step3_suggest.resolve_config(args.provider, args.model,
                                            args.api_key, args.base_url)
 
-    print("== Step 1/3: de-identifying raw export ==")
-    step1_deidentify.deidentify(args.input, deid_dir)
+    print("== Step 1/3: removing identifiers from the raw export ==")
+    step1_deidentify.deidentify(args.input, deid_dir, date_shift=args.date_shift)
     print(f"   done -> {deid_dir}/ (raw export is no longer needed)\n")
 
     print("== Step 2/3: analysis + dashboard ==")
@@ -68,7 +74,10 @@ def main(argv=None):
     dash = os.path.abspath(out["dashboard"])
     print(f"   dashboard -> {dash}\n")
 
-    if cfg:
+    if args.dry_run:
+        print("== Step 3/3: dry run (nothing is sent) ==")
+        step3_suggest.write_preview(analysis_dir, analysis_dir)
+    elif cfg:
         print("== Step 3/3: LLM suggestions ==")
         with open(out["summary"], encoding="utf-8") as f:
             import json

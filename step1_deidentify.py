@@ -3,43 +3,62 @@
 Step 1 — Extract & de-identify Apple Health data.
 
 Reads the raw Apple Health export (export.zip, export.xml, or the unzipped
-apple_health_export/ folder) and produces de-identified, analysis-ready files:
+apple_health_export/ folder) and produces analysis-ready files with direct
+identifiers removed:
 
-    <output>/profile.json             demographics kept for analysis (sex, birth year, ...)
-    <output>/records.csv              all quantity/category samples (de-identified)
-    <output>/workouts.csv             workouts (de-identified)
+    <output>/profile.json             minimal demographics (sex, birth year / age)
+    <output>/records.csv              all quantity/category samples
+    <output>/workouts.csv             workouts
     <output>/activity_summaries.csv   daily Apple activity-ring summaries
     <output>/deid_audit.json          audit trail of what was removed/transformed
 
-De-identification policy (see readme.md for details):
-  REMOVED  : device/source names (pseudonymized), owner name, clinical records,
-             GPS workout routes, ECG waveform files, free-text PII (emails,
-             phones, SSNs, URLs, person names), exact date of birth.
-  KEPT     : biological sex, birth YEAR (age), blood type, skin type, and all
-             health measurements/timestamps — these are needed for analysis.
+What "de-identified" means here (see readme.md, "What this does and does not
+protect"): direct identifiers are removed or replaced, and the quasi-identifiers
+we keep are reduced. It is NOT anonymisation and NOT HIPAA Safe Harbor: exact
+timestamps are kept because the analysis needs them, and a long time series of
+health measurements can be distinctive on its own. Treat the output as your own
+personal health data. Optionally, --date-shift moves every date by a secret
+whole number of weeks (weekday and time of day are preserved) for datasets you
+intend to share.
 
-PII in free text is scrubbed with `scrubadub` when installed (recommended,
-`pip install scrubadub`); otherwise a built-in regex fallback removes emails,
-phone numbers, SSNs and URLs. Structured identifiers are handled by explicit
-rules either way, so the script is safe to run with zero extra dependencies.
+  REMOVED     owner/device names (sources are pseudonymised to source-01...),
+              clinical records, GPS routes, ECG files, device serials and sync
+              IDs, free-text metadata (only a short allow-list of metadata keys
+              survives), time-zone names, exact date of birth, blood type, skin
+              type.
+  TRANSFORMED UTC offsets are stored relative to the export's own offset (so the
+              absolute time zone is not revealed but durations and daylight-
+              saving changes still come out right); date of birth -> birth year
+              and an exact age at export.
+  KEPT        biological sex, birth year, and every health measurement with its
+              timestamps.
 
 Usage:
     python step1_deidentify.py --input export.zip --output deidentified/
+    python step1_deidentify.py --input export.zip --output deidentified/ --date-shift
 """
 
 import argparse
 import csv
+import datetime as _dt
 import io
 import json
 import os
+import random
 import re
 import sys
 import zipfile
 import xml.etree.ElementTree as ET
 
 # ---------------------------------------------------------------------------
-# Optional PII scrubber for free-text fields
+# Belt-and-braces PII scrubber for the few free-text-ish metadata values we keep
 # ---------------------------------------------------------------------------
+# Metadata is allow-listed (below), so free text never reaches this function in
+# normal use; it is a second line of defence. It removes emails, phone numbers,
+# SSNs and URLs. It does NOT detect person names: scrubadub's default detectors
+# do not include names either, so no claim is made that names are scrubbed.
+# (The phone pattern needs phone-like punctuation, so dates and plain numbers
+# such as "2026-01-05" or "1234567890" are left alone.)
 try:
     import scrubadub  # noqa: F401
     _SCRUBBER = scrubadub.Scrubber()
@@ -49,7 +68,9 @@ try:
 except ImportError:
     _PII_PATTERNS = [
         re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"),                    # emails
-        re.compile(r"\+?\d[\d\s().-]{7,}\d"),                       # phone numbers
+        re.compile(r"\+\d[\d\s().-]{7,}\d"),                        # +1 415 555 0142
+        re.compile(r"\(\d{3}\)[\s.-]?\d{3}[\s.-]?\d{4}"),             # (415) 555-0142
+        re.compile(r"\b\d{3}[\s.-]\d{3}[\s.-]\d{4}\b"),               # 415-555-0142
         re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),                       # SSNs
         re.compile(r"https?://\S+"),                                # URLs
     ]
@@ -74,24 +95,29 @@ DROP_ELEMENTS = {
     "SensitiveRecord",     # future-proofing: unknown sensitive payloads
 }
 
-# Metadata keys dropped from <MetadataEntry> (identifying or location-bearing).
-DROP_METADATA_KEYS = {
-    "HKMetadataKeySyncIdentifier",       # device-unique sync IDs
-    "HKMetadataKeyExternalUUID",         # external identifiers
-    "HKMetadataKeyDeviceSerialNumber",   # hardware serial numbers
-    "HKMetadataKeyUDIDeviceIdentifier",  # unique device identifiers
-    "HKTimeZone",                        # narrows physical location
-    "HKMetadataKeyTimeZone",
+# <MetadataEntry> is an open-ended key/value bag: third-party apps put notes,
+# names, locations and IDs in it. Rather than try to list every identifying key
+# (a deny-list always misses one), keep only keys we know are harmless scalars.
+# step2 itself only reads HKMenstrualCycleStart.
+ALLOWED_METADATA_KEYS = {
+    "HKMenstrualCycleStart",
+    "HKWasUserEntered",
+    "HKIndoorWorkout",
+    "HKHeartRateMotionContext",
+    "HKMetadataKeyHeartRateMotionContext",   # the key name real exports use
+    "HKAverageMETs",
 }
+# ...and even for those, only short number/token-like values.
+SAFE_METADATA_VALUE = re.compile(r"^[\w.+\-/·° ]{1,40}$")
 
 # <Record> attributes copied through to records.csv.
 RECORD_FIELDS = ["type", "unit", "value", "startDate", "endDate"]
 
-# Category types considered demographics — kept because they power the analysis.
+# Demographics kept because they power the analysis (sex-specific sections,
+# age-based guidelines). Blood type and skin type are NOT used anywhere, so they
+# are dropped rather than carried along as extra quasi-identifiers.
 ME_KEEP = {
     "HKCharacteristicTypeIdentifierBiologicalSex": "biological_sex",
-    "HKCharacteristicTypeIdentifierBloodType": "blood_type",
-    "HKCharacteristicTypeIdentifierFitzpatrickSkinType": "skin_type",
 }
 ME_DOB_KEY = "HKCharacteristicTypeIdentifierDateOfBirth"
 
@@ -143,6 +169,83 @@ def birth_year_only(dob: str) -> str:
     return m.group(1) if m else ""
 
 
+_TS = re.compile(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})\s*([+-]\d{4})?$")
+
+
+class TimeSanitizer:
+    """Rewrites Apple timestamps ('2026-01-05 07:30:00 -0800').
+
+    * UTC offsets become offsets RELATIVE to the export's own offset, so the
+      absolute time zone is not revealed. Durations and daylight-saving
+      changes are preserved, because every timestamp moves by the same constant.
+    * With shift_days > 0 the date moves back by that many days. Use a
+      multiple of 7 to preserve the weekday; the time of day is never changed.
+    """
+
+    def __init__(self, shift_days: int = 0):
+        self.shift = _dt.timedelta(days=shift_days)
+        self.base = None            # minutes: the export's own UTC offset
+        self._dates, self._offsets = {}, {}
+
+    @staticmethod
+    def _minutes(off: str) -> int:
+        return (-1 if off[0] == "-" else 1) * (int(off[1:3]) * 60 + int(off[3:5]))
+
+    def set_base(self, ts: str):
+        m = _TS.match(ts or "")
+        if m and m.group(3) and self.base is None:
+            self.base = self._minutes(m.group(3))
+
+    def date(self, d: str) -> str:
+        if not self.shift:
+            return d
+        if d not in self._dates:
+            try:
+                self._dates[d] = (_dt.date.fromisoformat(d) - self.shift).isoformat()
+            except ValueError:
+                self._dates[d] = ""
+        return self._dates[d]
+
+    def _offset(self, off: str) -> str:
+        if off not in self._offsets:
+            mins = self._minutes(off)
+            if self.base is None:
+                self.base = mins
+            rel = mins - self.base
+            self._offsets[off] = f"{'-' if rel < 0 else '+'}{abs(rel) // 60:02d}{abs(rel) % 60:02d}"
+        return self._offsets[off]
+
+    def __call__(self, ts: str) -> str:
+        m = _TS.match(ts or "")
+        if not m:
+            # unexpected format: with a date shift on, never pass real dates through
+            return "" if self.shift else (ts or "")
+        d = self.date(m.group(1))
+        if not d:
+            return ""
+        out = f"{d} {m.group(2)}"
+        return f"{out} {self._offset(m.group(3))}" if m.group(3) else out
+
+
+class _ZipStream:
+    """Read an export.xml inside a zip WITHOUT loading it into memory.
+
+    (The old code did zf.read(name), which decompressed the whole file, often
+    gigabytes, into RAM before parsing began.) Closing it closes the archive.
+    """
+
+    def __init__(self, zf: zipfile.ZipFile, name: str):
+        self._zf = zf
+        self._fh = zf.open(name)
+
+    def read(self, n: int = -1) -> bytes:
+        return self._fh.read(n)
+
+    def close(self):
+        self._fh.close()
+        self._zf.close()
+
+
 def open_export_xml(input_path: str):
     """Return a binary file-like handle to export.xml from zip/xml/folder input."""
     if not os.path.exists(input_path):
@@ -157,12 +260,13 @@ def open_export_xml(input_path: str):
         zf = zipfile.ZipFile(input_path)
         for name in zf.namelist():
             if name.endswith("export.xml") and "cda" not in name.lower():
-                return io.BytesIO(zf.read(name))
+                return _ZipStream(zf, name)
+        zf.close()
         raise FileNotFoundError("export.zip does not contain export.xml")
     return open(input_path, "rb")
 
 
-def deidentify(input_path: str, output_dir: str) -> dict:
+def deidentify(input_path: str, output_dir: str, date_shift: bool = False) -> dict:
     """Stream-parse the export and write de-identified outputs.
 
     Uses iterparse + element clearing so multi-GB exports fit in memory.
@@ -170,6 +274,9 @@ def deidentify(input_path: str, output_dir: str) -> dict:
     """
     os.makedirs(output_dir, exist_ok=True)
     pseudo = SourcePseudonymizer()
+    # A secret whole number of weeks (1-10 years). The amount is never stored.
+    shift_days = 7 * random.SystemRandom().randint(52, 520) if date_shift else 0
+    ts_clean = TimeSanitizer(shift_days)
     audit = {
         "dropped_elements": {},        # element tag -> count removed
         "dropped_metadata_keys": {},   # metadata key -> count removed
@@ -179,6 +286,8 @@ def deidentify(input_path: str, output_dir: str) -> dict:
         "workouts_written": 0,
         "activity_summaries_written": 0,
         "dob_reduced_to_year": False,
+        "utc_offsets_made_relative": True,
+        "date_shift_applied": bool(date_shift),
     }
     profile = {}
 
@@ -195,22 +304,23 @@ def deidentify(input_path: str, output_dir: str) -> dict:
                 "appleStandHours", "appleStandHoursGoal"]
 
     def collect_metadata(elem) -> str:
-        """Serialize kept, scrubbed metadata entries as 'k=v; k=v'."""
+        """Serialize the allow-listed metadata entries as 'k=v; k=v'."""
         nonlocal audit
         pairs = []
         for me in elem.findall("MetadataEntry"):
             key = me.get("key", "")
-            if key in DROP_METADATA_KEYS:
+            value = me.get("value", "")
+            if key not in ALLOWED_METADATA_KEYS or not SAFE_METADATA_VALUE.match(value):
                 audit["dropped_metadata_keys"][key] = (
                     audit["dropped_metadata_keys"].get(key, 0) + 1)
                 continue
-            value = me.get("value", "")
             cleaned = scrub_text(value)
             if cleaned != value:
                 audit["scrubbed_text_fields"] += 1
             pairs.append(f"{key}={cleaned}")
         return "; ".join(pairs)
 
+    dob_full, export_true = "", ""
     xml_handle = open_export_xml(input_path)
     try:
         with open(rec_path, "w", newline="", encoding="utf-8") as rec_f, \
@@ -225,9 +335,22 @@ def deidentify(input_path: str, output_dir: str) -> dict:
             act_w.writeheader()
 
             try:
-                context = ET.iterparse(xml_handle, events=("end",))
-                for _, elem in context:
+                # "start" events are only used to get hold of the root element.
+                # elem.clear() empties each finished element, but the (now empty)
+                # shells stay attached to the root and add up to hundreds of MB on
+                # a large export, so the root is cleared every few thousand rows.
+                context = ET.iterparse(xml_handle, events=("start", "end"))
+                root, since_clear = None, 0
+                for event, elem in context:
+                    if event == "start":
+                        if root is None:
+                            root = elem
+                        continue
                     tag = elem.tag
+                    since_clear += 1
+                    if since_clear >= 20_000 and root is not None:
+                        root.clear()
+                        since_clear = 0
 
                     if tag in DROP_ELEMENTS:
                         audit["dropped_elements"][tag] = (
@@ -241,18 +364,21 @@ def deidentify(input_path: str, output_dir: str) -> dict:
                             # Values like 'HKBiologicalSexFemale' -> 'Female'
                             profile[out_key] = re.sub(
                                 r"^HK\w*?(Sex|Type)", "", val) or val
-                        dob = elem.get(ME_DOB_KEY, "")
-                        if dob:
-                            profile["birth_year"] = birth_year_only(dob)
+                        dob_full = elem.get(ME_DOB_KEY, "")
+                        if dob_full:
+                            profile["birth_year"] = birth_year_only(dob_full)
                             audit["dob_reduced_to_year"] = True
                         elem.clear()
 
                     elif tag == "ExportDate":
-                        profile["export_date"] = elem.get("value", "")
+                        export_true = elem.get("value", "")
+                        ts_clean.set_base(export_true)
                         elem.clear()
 
                     elif tag == "Record":
                         row = {f: elem.get(f, "") for f in RECORD_FIELDS}
+                        row["startDate"] = ts_clean(row["startDate"])
+                        row["endDate"] = ts_clean(row["endDate"])
                         row["source"] = pseudo(elem.get("sourceName", ""))
                         row["device_model"] = clean_device(elem.get("device", ""))
                         row["metadata"] = collect_metadata(elem)
@@ -275,6 +401,8 @@ def deidentify(input_path: str, output_dir: str) -> dict:
                             if "ActiveEnergyBurned" in wtype and not row.get("totalEnergyBurned"):
                                 row["totalEnergyBurned"] = ws.get("sum", "")
                                 row["totalEnergyBurnedUnit"] = ws.get("unit", "")
+                        row["startDate"] = ts_clean(row["startDate"])
+                        row["endDate"] = ts_clean(row["endDate"])
                         row["source"] = pseudo(elem.get("sourceName", ""))
                         row["device_model"] = clean_device(elem.get("device", ""))
                         row["metadata"] = collect_metadata(elem)
@@ -283,7 +411,9 @@ def deidentify(input_path: str, output_dir: str) -> dict:
                         elem.clear()
 
                     elif tag == "ActivitySummary":
-                        act_w.writerow({c: elem.get(c, "") for c in act_cols})
+                        row = {c: elem.get(c, "") for c in act_cols}
+                        row["dateComponents"] = ts_clean.date(row["dateComponents"])
+                        act_w.writerow(row)
                         audit["activity_summaries_written"] += 1
                         elem.clear()
             except ET.ParseError as exc:
@@ -294,6 +424,21 @@ def deidentify(input_path: str, output_dir: str) -> dict:
         xml_handle.close()
 
     audit["sources_pseudonymized"] = pseudo.count
+
+    # Exact age at the (true) export date: more precise than birth year, and
+    # still correct when dates have been shifted.
+    if dob_full and export_true:
+        try:
+            exp, born = (_dt.date.fromisoformat(export_true[:10]),
+                         _dt.date.fromisoformat(dob_full[:10]))
+            profile["age_at_export"] = (exp.year - born.year
+                                        - ((exp.month, exp.day) < (born.month, born.day)))
+        except ValueError:
+            pass
+    if export_true:
+        profile["export_date"] = ts_clean.date(export_true[:10])
+    if date_shift:
+        profile.pop("birth_year", None)   # birth year + shifted dates would give a wrong age
 
     with open(os.path.join(output_dir, "profile.json"), "w", encoding="utf-8") as f:
         json.dump(profile, f, indent=2)
@@ -309,9 +454,13 @@ def main(argv=None):
                     help="export.zip, export.xml, or unzipped export folder")
     ap.add_argument("--output", default="deidentified",
                     help="output folder for de-identified files (default: deidentified/)")
+    ap.add_argument("--date-shift", action="store_true",
+                    help="move every date back by a secret whole number of weeks "
+                         "(weekday and time of day preserved) - use this when the "
+                         "files will be shared")
     args = ap.parse_args(argv)
 
-    audit = deidentify(args.input, args.output)
+    audit = deidentify(args.input, args.output, date_shift=args.date_shift)
     print(f"De-identification complete -> {args.output}/")
     print(f"  records:            {audit['records_written']}")
     print(f"  workouts:           {audit['workouts_written']}")
@@ -320,6 +469,8 @@ def main(argv=None):
     dropped = sum(audit["dropped_elements"].values())
     print(f"  sensitive elements removed: {dropped} "
           f"({', '.join(audit['dropped_elements']) or 'none found'})")
+    if audit["date_shift_applied"]:
+        print("  dates shifted by a secret whole number of weeks (weekday/time of day kept)")
     print("Only use the files in this folder for the next steps.")
 
 
