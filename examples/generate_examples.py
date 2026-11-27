@@ -2,7 +2,7 @@
 """
 Generate two realistic example Apple Health exports for testing the skill:
 
-    examples/male/export.xml     "Alex"  — 6 months, activity/heart/sleep/workouts
+    examples/male/export.xml     "Jörg"  — 6 months, activity/heart/sleep/workouts
     examples/female/export.xml   "María" — 8 months, everything + cycle tracking
 
 The files mimic a real Health-app export (same element/attribute structure,
